@@ -1177,21 +1177,75 @@ define Device/h3c_magic-nx30-pro-nmbm
 endef
 TARGET_DEVICES += h3c_magic-nx30-pro-nmbm
 
+#
+# hanwckf/bl-mt798x supports two flash layouts on this board, selected by the
+# "mtd_layout_label" U-Boot environment variable, and each of them needs its
+# own image:
+#
+#   honor_fur-602         - "default" layout: the ubi volume keeps the stock
+#                           64 MiB size (this is the only layout the plain,
+#                           non multi-layout U-Boot build knows about)
+#   honor_fur-602-expand  - "expand(114m)" layout: the stock Tracebak and
+#                           foxfs partitions are merged into a 114 MiB ubi
+#                           volume (multi-layout U-Boot build)
+#
+# The layout can also be chosen in the web failsafe of bl-mt798x when the
+# factory.bin is uploaded there. Switching between the two layouts with
+# sysupgrade is not supported (the existing ubi volumes are reused instead of
+# being re-created), use factory.bin in that case.
+#
 define Device/honor_fur-602
   DEVICE_VENDOR := HONOR
   DEVICE_MODEL := FUR-602
   DEVICE_VARIANT := (stock layout)
   DEVICE_ALT0_VENDOR := HONOR
   DEVICE_ALT0_MODEL := FUR-603
+  DEVICE_ALT0_VARIANT := (stock layout)
   DEVICE_ALT1_VENDOR := HONOR
   DEVICE_ALT1_MODEL := XT50
+  DEVICE_ALT1_VARIANT := (stock layout)
   DEVICE_ALT2_VENDOR := HONOR
   DEVICE_ALT2_MODEL := XU50
+  DEVICE_ALT2_VARIANT := (stock layout)
   DEVICE_ALT3_VENDOR := HONOR
   DEVICE_ALT3_MODEL := XC50
+  DEVICE_ALT3_VARIANT := (stock layout)
   DEVICE_DTS := mt7981b-honor-fur-602
   DEVICE_DTS_DIR := ../dts
-  SUPPORTED_DEVICES := honor,fur-602
+  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware uboot-envtools
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 65536k
+  KERNEL_IN_UBI := 1
+  IMAGES += factory.bin
+  IMAGE/factory.bin := append-ubi | check-size $$$$(IMAGE_SIZE)
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+  KERNEL = kernel-bin | lzma | \
+	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
+  KERNEL_INITRAMFS = kernel-bin | lzma | \
+	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd
+endef
+TARGET_DEVICES += honor_fur-602
+
+define Device/honor_fur-602-expand
+  DEVICE_VENDOR := HONOR
+  DEVICE_MODEL := FUR-602
+  DEVICE_VARIANT := (expand 114M layout)
+  DEVICE_ALT0_VENDOR := HONOR
+  DEVICE_ALT0_MODEL := FUR-603
+  DEVICE_ALT0_VARIANT := (expand 114M layout)
+  DEVICE_ALT1_VENDOR := HONOR
+  DEVICE_ALT1_MODEL := XT50
+  DEVICE_ALT1_VARIANT := (expand 114M layout)
+  DEVICE_ALT2_VENDOR := HONOR
+  DEVICE_ALT2_MODEL := XU50
+  DEVICE_ALT2_VARIANT := (expand 114M layout)
+  DEVICE_ALT3_VENDOR := HONOR
+  DEVICE_ALT3_MODEL := XC50
+  DEVICE_ALT3_VARIANT := (expand 114M layout)
+  DEVICE_DTS := mt7981b-honor-fur-602-expand
+  DEVICE_DTS_DIR := ../dts
   DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware uboot-envtools
   UBINIZE_OPTS := -E 5
   BLOCKSIZE := 128k
@@ -1206,7 +1260,7 @@ define Device/honor_fur-602
   KERNEL_INITRAMFS = kernel-bin | lzma | \
 	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd
 endef
-TARGET_DEVICES += honor_fur-602
+TARGET_DEVICES += honor_fur-602-expand
 
 define Device/huasifei_wh3000-emmc
   DEVICE_VENDOR := Huasifei

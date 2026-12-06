@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * HONOR FUR-602 / FUR-603 (also sold as HONOR XT50 / XU50 / XC50)
+ *
+ * Partitions for the "expand(114m)" mtd layout of hanwckf/bl-mt798x: the
+ * stock Tracebak and foxfs partitions are merged into the ubi volume, which
+ * then spans 116736 KiB (114 MiB) instead of 64 MiB.  Select that layout in
+ * U-Boot with "setenv mtd_layout_label expand\(114m); saveenv" (the web
+ * failsafe of bl-mt798x does it automatically for the uploaded image).
+ */
+
+/dts-v1/;
+#include "mt7981b-honor-fur-602.dtsi"
+
+/ {
+	model = "HONOR FUR-602/603 (expand 114M layout)";
+	compatible = "honor,fur-602-expand", "mediatek,mt7981";
+};
+
+&partitions {
+	partition@580000 {
+		compatible = "linux,ubi";
+		label = "ubi";
+		reg = <0x580000 0x7200000>;
+	};
+};

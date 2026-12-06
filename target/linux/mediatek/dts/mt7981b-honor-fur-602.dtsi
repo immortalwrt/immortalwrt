@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * HONOR FUR-602 / FUR-603 (also sold as HONOR XT50 / XU50 / XC50)
+ *
+ * SoC     : MediaTek MT7981B (2x Cortex-A53)
+ * RAM     : 256 MiB
+ * Flash   : 128 MiB SPI-NAND (DOSILICON DS35Q1GA / GIGADEVICE GD5F1GM7UE /
+ *           WINBOND W25N01GV) with NMBM bad block management
+ * WiFi    : MediaTek MT7976C 2.4/5 GHz (built-in WMac)
+ * Switch  : MediaTek MT7531AE connected to GMAC0 via 2500base-x
+ * Ether   : 1x WAN + 3x LAN, all 10/100/1000 Mbps
+ * Buttons : reset, mesh
+ * LEDs    : green/red status
+ *
+ * MAC     : the Factory EEPROM holds four globally unique addresses,
+ *           measured on a retail board:
+ *             +0x04  2G WLAN      +0x0a  5G WLAN   (used by the mtk driver)
+ *             +0x24  WAN          +0x2a  LAN       (label MAC, used here)
+ *
+ * hanwckf/bl-mt798x knows two flash layouts for this board (see
+ * arch/arm/dts/mt7981-honor_fur-602.dts of that repository), which are
+ * selected through the "mtd_layout_label" U-Boot environment variable:
+ *
+ *   label "default" (the one the non-multi-layout build is hardcoded to):
+ *     1024k(bl2),512k(u-boot-env),1920k(factory),128k(Trace),2048k(fip),
+ *     65536k(ubi),128k(Tracebak),51200k(foxfs)
+ *   label "expand(114m)":
+ *     1024k(bl2),512k(u-boot-env),1920k(factory),128k(Trace),2048k(fip),
+ *     116736k(ubi)
+ *
+ * The partitions up to (and including) FIP are the same in both layouts and
+ * described below, the ubi partition - which is where the OpenWrt image is
+ * stored - is described in the board .dts matching the layout in use:
+ *
+ *   mt7981b-honor-fur-602.dts         -> "default" (stock) layout
+ *   mt7981b-honor-fur-602-expand.dts  -> "expand(114m)" layout
+ *
+ * Both images use the KERNEL_IN_UBI scheme: append-ubi creates the volumes
+ * "kernel" (FIT containing kernel and DTB), "rootfs" (squashfs) and
+ * "rootfs_data" (auto-resized overlay) inside the ubi partition. That is
+ * exactly what the bl-mt798x U-Boot boots (mtd "ubi" -> ubi volumes
+ * "kernel"/"rootfs", see board/mediatek/common/mtd_helper.c) and what
+ * nand_do_upgrade() expects by default (CI_UBIPART=ubi, CI_KERNPART=kernel,
+ * CI_ROOTPART=rootfs).
+ */
+
+/dts-v1/;
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/pinctrl/mt65xx.h>
+
+#include "mt7981.dtsi"
+
+/ {
+	aliases {
+		label-mac-device = &gmac0;
+		led-boot = &status_green_led;
+		led-failsafe = &status_red_led;
+		led-running = &status_green_led;
+		led-upgrade = &status_green_led;
+		serial0 = &uart0;
+	};
+
+	chosen: chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	memory@40000000 {
+		reg = <0 0x40000000 0 0x10000000>;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		button-mesh {
+			label = "mesh";
+			linux,code = <BTN_9>;
+			linux,input-type = <EV_SW>;
+			gpios = <&pio 0 GPIO_ACTIVE_LOW>;
+		};
+
+		button-reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&pio 1 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	gpio-leds {
+		compatible = "gpio-leds";
+
+		status_green_led: led-0 {
+			label = "green:status";
+			function = LED_FUNCTION_STATUS;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&pio 8 GPIO_ACTIVE_LOW>;
+		};
+
+		status_red_led: led-1 {
+			label = "red:status";
+			function = LED_FUNCTION_STATUS;
+			color = <LED_COLOR_ID_RED>;
+			gpios = <&pio 13 GPIO_ACTIVE_LOW>;
+		};
+	};
+};
+
+&eth {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mdio_pins>;
+	status = "okay";
+
+	gmac0: mac@0 {
+		compatible = "mediatek,eth-mac";
+		reg = <0>;
+		phy-mode = "2500base-x";
+
+		/*
+		 * LAN MAC (Factory + 0x2a).  Without this cell mtk_eth_soc falls back
+		 * to CONFIG_NET_RANDOM_ETHADDR, so eth0 - and the DSA user ports that
+		 * inherit from it, including br-lan - gets a fresh locally administered
+		 * address on every boot.
+		 */
+		nvmem-cells = <&macaddr_factory_2a 0>;
+		nvmem-cell-names = "mac-address";
+
+		fixed-link {
+			speed = <2500>;
+			full-duplex;
+			pause;
+		};
+	};
+};
+
+&mdio_bus {
+	switch: switch@1f {
+		compatible = "mediatek,mt7531";
+		reg = <31>;
+		reset-gpios = <&pio 39 GPIO_ACTIVE_HIGH>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		interrupt-parent = <&pio>;
+		interrupts = <38 IRQ_TYPE_LEVEL_HIGH>;
+	};
+};
+
+&switch {
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			label = "wan";
+
+			/*
+			 * WAN MAC (Factory + 0x24).  lan1..lan3 deliberately get no cell of
+			 * their own so that they keep inheriting the LAN MAC from gmac0;
+			 * +0x24 is the next address of the vendor block and would otherwise
+			 * stay unused.  +0x04/+0x0a (2G/5G AP) are consumed by the wifi
+			 * driver through the eeprom cell below.
+			 */
+			nvmem-cells = <&macaddr_factory_24 0>;
+			nvmem-cell-names = "mac-address";
+		};
+
+		port@1 {
+			reg = <1>;
+			label = "lan3";
+		};
+
+		port@2 {
+			reg = <2>;
+			label = "lan2";
+		};
+
+		port@3 {
+			reg = <3>;
+			label = "lan1";
+		};
+
+		port@6 {
+			reg = <6>;
+			ethernet = <&gmac0>;
+			phy-mode = "2500base-x";
+
+			fixed-link {
+				speed = <2500>;
+				full-duplex;
+				pause;
+			};
+		};
+	};
+};
+
+&spi0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi0_flash_pins>;
+	status = "okay";
+
+	spi_nand: flash@0 {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		compatible = "spi-nand";
+		reg = <0>;
+
+		spi-max-frequency = <52000000>;
+		spi-tx-bus-width = <4>;
+		spi-rx-bus-width = <4>;
+
+		/*
+		 * The stock firmware (and the partition table above) relies on
+		 * MediaTek NMBM. The BMT table is created on first boot if it is
+		 * not present yet, and up to 1% (at most 64 PEBs) of the medium
+		 * is reserved for the bad block mapping.
+		 */
+		mediatek,nmbm;
+		mediatek,bmt-max-ratio = <1>;
+		mediatek,bmt-max-reserved-blocks = <64>;
+
+		spi-cal-enable;
+		spi-cal-mode = "read-data";
+		spi-cal-datalen = <7>;
+		/* 'SPINAND' */
+		spi-cal-data = /bits/ 8 <0x53 0x50 0x49 0x4e 0x41 0x4e 0x44>;
+		spi-cal-addrlen = <5>;
+		spi-cal-addr = /bits/ 32 <0x0 0x0 0x0 0x0 0x0>;
+
+		partitions: partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "BL2";
+				reg = <0x0 0x100000>;
+				read-only;
+			};
+
+			partition@100000 {
+				label = "u-boot-env";
+				reg = <0x100000 0x80000>;
+			};
+
+			factory: partition@180000 {
+				label = "Factory";
+				reg = <0x180000 0x1e0000>;
+				read-only;
+
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					eeprom_factory_0: eeprom@0 {
+						reg = <0x0 0x1000>;
+					};
+
+					macaddr_factory_24: macaddr@24 {
+						compatible = "mac-base";
+						reg = <0x24 0x6>;
+						#nvmem-cell-cells = <1>;
+					};
+
+					macaddr_factory_2a: macaddr@2a {
+						compatible = "mac-base";
+						reg = <0x2a 0x6>;
+						#nvmem-cell-cells = <1>;
+					};
+				};
+			};
+
+			partition@360000 {
+				label = "Trace";
+				reg = <0x360000 0x20000>;
+			};
+
+			partition@380000 {
+				label = "FIP";
+				reg = <0x380000 0x200000>;
+				read-only;
+			};
+		};
+	};
+};
+
+&pio {
+	spi0_flash_pins: spi0-pins {
+		mux {
+			function = "spi";
+			groups = "spi0", "spi0_wp_hold";
+		};
+
+		conf-pu {
+			pins = "SPI0_CS", "SPI0_HOLD", "SPI0_WP";
+			drive-strength = <MTK_DRIVE_8mA>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_11>;
+		};
+
+		conf-pd {
+			pins = "SPI0_CLK", "SPI0_MOSI", "SPI0_MISO";
+			drive-strength = <MTK_DRIVE_8mA>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_11>;
+		};
+	};
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&watchdog {
+	status = "okay";
+};
+
+&wifi {
+	nvmem-cells = <&eeprom_factory_0>;
+	nvmem-cell-names = "eeprom";
+	status = "okay";
+};

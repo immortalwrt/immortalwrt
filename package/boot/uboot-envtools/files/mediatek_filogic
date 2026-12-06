@@ -121,8 +121,11 @@ gatonetworks,gdsp)
 glinet,gl-mt3000)
 	ubootenv_add_uci_config "/dev/mtd1" "0x0" "0x80000" "0x20000"
 	;;
-honor,fur-602)
-	ubootenv_add_uci_config "/dev/mtd$(find_mtd_index "u-boot-env")" "0x0" "0x80000" "0x20000"
+honor,fur-602|honor,fur-602-expand)
+	# hanwckf/bl-mt798x (uboot-mtk-20230718): CONFIG_ENV_SIZE=0x20000,
+	# CONFIG_ENV_OFFSET=0x0 inside the 512 KiB "u-boot-env" partition.
+	# The legacy uboot-mtk-20220606 build uses an env size of 0x80000.
+	ubootenv_add_uci_config "/dev/mtd$(find_mtd_index "u-boot-env")" "0x0" "0x20000" "0x20000" "1"
 	;;
 mercusys,mr80x-v3|\
 mercusys,mr90x-v1|\
