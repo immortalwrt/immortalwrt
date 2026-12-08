@@ -1,0 +1,20 @@
+--- a/configs/th1520_lpi4a_defconfig
++++ b/configs/th1520_lpi4a_defconfig
+@@ -25,7 +25,7 @@
+ # CONFIG_BOOTSTD is not set
+ CONFIG_DISTRO_DEFAULTS=y
+ CONFIG_BOOTARGS_SUBST=y
+-CONFIG_BOOTCOMMAND=""
++CONFIG_BOOTCOMMAND="if fatload mmc 1:1 0x10000000 boot.scr; then source 0x10000000; fi; if fatload mmc 0:1 0x10000000 boot.scr; then source 0x10000000; fi; if ext4load mmc 0:2 0x10000000 boot.scr; then source 0x10000000; fi; echo No boot script"
+ CONFIG_DEFAULT_FDT_FILE="thead/th1520-lichee-pi-4a.dtb"
+ CONFIG_SYS_CBSIZE=256
+ CONFIG_SYS_PBSIZE=276
+@@ -67,7 +67,7 @@
+ CONFIG_CMD_MMC=y
+ CONFIG_MMC_SPEED_MODE_SET=y
+ # CONFIG_CMD_ITEST is not set
+-# CONFIG_CMD_SOURCE is not set
++CONFIG_CMD_SOURCE=y
+ # CONFIG_CMD_SETEXPR is not set
+ # CONFIG_CMD_SLEEP is not set
+ CONFIG_PARTITION_TYPE_GUID=y
