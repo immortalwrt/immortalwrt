@@ -28,7 +28,7 @@
  	priv->phy_rst = devm_reset_control_get_exclusive(dev, "phy");
  	/* fallback to old behaviour */
  	if (PTR_ERR(priv->phy_rst) == -ENOENT)
-@@ -807,6 +814,7 @@ static const struct rockchip_combphy_grf
+@@ -806,6 +813,7 @@ static const struct rockchip_combphy_grf
  	/* pipe-grf */
  	.pipe_con0_for_sata	= { 0x0000, 15, 0, 0x00, 0x2220 },
  	.pipe_xpcs_phy_ready	= { 0x0040, 2, 2, 0x00, 0x01 },

@@ -49,7 +49,7 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
  		skb_checksum_none_assert(skb);
  	else
  		skb->ip_summed = CHECKSUM_UNNECESSARY;
-@@ -5428,7 +5429,8 @@ read_again:
+@@ -5436,7 +5437,8 @@ read_again:
  
  		switch (res) {
  		case STMMAC_XDP_PASS:

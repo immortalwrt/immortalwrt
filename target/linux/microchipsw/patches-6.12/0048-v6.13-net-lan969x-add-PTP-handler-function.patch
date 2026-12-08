@@ -136,7 +136,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  struct sparx5;
  
  struct sparx5_calendar_data {
-@@ -500,6 +502,9 @@ void sparx5_ptp_txtstamp_release(struct
+@@ -502,6 +504,9 @@ void sparx5_ptp_txtstamp_release(struct
  				 struct sk_buff *skb);
  irqreturn_t sparx5_ptp_irq_handler(int irq, void *args);
  int sparx5_ptp_gettime64(struct ptp_clock_info *ptp, struct timespec64 *ts);
@@ -157,7 +157,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  #define TOD_ACC_PIN		0x4
  
  enum {
-@@ -275,9 +273,9 @@ void sparx5_ptp_txtstamp_release(struct
+@@ -281,9 +279,9 @@ void sparx5_ptp_txtstamp_release(struct
  	spin_unlock_irqrestore(&sparx5->ptp_ts_id_lock, flags);
  }
  
@@ -170,7 +170,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  {
  	/* Read current PTP time to get seconds */
  	const struct sparx5_consts *consts = sparx5->data->consts;
-@@ -305,6 +303,7 @@ static void sparx5_get_hwtimestamp(struc
+@@ -311,6 +309,7 @@ static void sparx5_get_hwtimestamp(struc
  
  	spin_unlock_irqrestore(&sparx5->ptp_clock_lock, flags);
  }
