@@ -18,7 +18,7 @@ Signed-off-by: Vinod Koul <vkoul@kernel.org>
 
 --- a/drivers/phy/rockchip/phy-rockchip-usbdp.c
 +++ b/drivers/phy/rockchip/phy-rockchip-usbdp.c
-@@ -548,30 +548,16 @@ static void rk_udphy_usb_bvalid_enable(s
+@@ -544,30 +544,16 @@ static void rk_udphy_usb_bvalid_enable(s
  static void rk_udphy_dp_lane_select(struct rk_udphy *udphy)
  {
  	const struct rk_udphy_cfg *cfg = udphy->cfgs;

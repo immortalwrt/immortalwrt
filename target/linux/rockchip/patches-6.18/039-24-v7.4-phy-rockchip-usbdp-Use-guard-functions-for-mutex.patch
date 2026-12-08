@@ -55,7 +55,7 @@ Signed-off-by: Vinod Koul <vkoul@kernel.org>
  	return 0;
  }
  
-@@ -1020,26 +1020,25 @@ static int rk_udphy_dp_phy_power_on(stru
+@@ -1036,26 +1036,25 @@ static int rk_udphy_dp_phy_power_on(stru
  	struct rk_udphy *udphy = phy_get_drvdata(phy);
  	int ret;
  
@@ -91,7 +91,7 @@ Signed-off-by: Vinod Koul <vkoul@kernel.org>
  	return ret;
  }
  
-@@ -1047,10 +1046,10 @@ static int rk_udphy_dp_phy_power_off(str
+@@ -1063,10 +1062,10 @@ static int rk_udphy_dp_phy_power_off(str
  {
  	struct rk_udphy *udphy = phy_get_drvdata(phy);
  
@@ -104,7 +104,7 @@ Signed-off-by: Vinod Koul <vkoul@kernel.org>
  
  	return 0;
  }
-@@ -1255,35 +1254,30 @@ static const struct phy_ops rk_udphy_dp_
+@@ -1273,35 +1272,30 @@ static const struct phy_ops rk_udphy_dp_
  static int rk_udphy_usb3_phy_init(struct phy *phy)
  {
  	struct rk_udphy *udphy = phy_get_drvdata(phy);
@@ -147,7 +147,7 @@ Signed-off-by: Vinod Koul <vkoul@kernel.org>
  	return 0;
  }
  
-@@ -1315,12 +1309,10 @@ static int rk_udphy_typec_mux_set(struct
+@@ -1333,12 +1327,10 @@ static int rk_udphy_typec_mux_set(struct
  	if (!rk_udphy_is_supported_mode(state))
  		return 0;
  

@@ -18,9 +18,7 @@ Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
 
 --- a/drivers/usb/typec/tcpm/tcpci_rt1711h.c
 +++ b/drivers/usb/typec/tcpm/tcpci_rt1711h.c
-@@ -17,13 +17,15 @@
- #include <linux/usb/tcpm.h>
- #include <linux/regmap.h>
+@@ -19,9 +19,11 @@
  #include <linux/regulator/consumer.h>
  
  #define RT1711H_VID		0x29CF
@@ -32,11 +30,7 @@ Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
  
  #define RT1711H_PHYCTRL1	0x80
  #define RT1711H_PHYCTRL2	0x81
- 
- #define RT1711H_RTCTRL4		0x93
-@@ -53,10 +55,11 @@
- /* 1b0 as fixed rx threshold of rd/rp 0.55V, 1b1 depends on RTCRTL4[0] */
- #define BMCIO_RXDZEN	BIT(0)
+@@ -55,6 +57,7 @@
  
  struct rt1711h_chip_info {
  	u32 rxdz_sel;
@@ -44,11 +38,7 @@ Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
  	u16 did;
  	bool enable_pd30_extended_message;
  };
- 
- struct rt1711h_chip {
-@@ -306,11 +309,11 @@ static int rt1711h_check_revision(struct
- 	int ret;
- 
+@@ -308,7 +311,7 @@ static int rt1711h_check_revision(struct
  	ret = i2c_smbus_read_word_data(i2c, TCPC_VENDOR_ID);
  	if (ret < 0)
  		return ret;
@@ -57,11 +47,7 @@ Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
  		dev_err(&i2c->dev, "vid is not correct, 0x%04x\n", ret);
  		return -ENODEV;
  	}
- 	ret = i2c_smbus_read_word_data(i2c, TCPC_PRODUCT_ID);
- 	if (ret < 0)
-@@ -407,28 +410,39 @@ static int rt1711h_probe(struct i2c_clie
- static void rt1711h_unregister_tcpci_port(void *tcpci)
- {
+@@ -409,17 +412,27 @@ static void rt1711h_unregister_tcpci_por
  	tcpci_unregister_port(tcpci);
  }
  
@@ -89,7 +75,7 @@ Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
  	{ "rt1711h", (kernel_ulong_t)&rt1711h },
  	{ "rt1715", (kernel_ulong_t)&rt1715 },
  	{}
- };
+@@ -427,6 +440,7 @@ static const struct i2c_device_id rt1711
  MODULE_DEVICE_TABLE(i2c, rt1711h_id);
  
  static const struct of_device_id rt1711h_of_match[] = {
@@ -97,5 +83,3 @@ Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
  	{ .compatible = "richtek,rt1711h", .data = &rt1711h },
  	{ .compatible = "richtek,rt1715", .data = &rt1715 },
  	{}
- };
- MODULE_DEVICE_TABLE(of, rt1711h_of_match);

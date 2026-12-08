@@ -12,7 +12,7 @@ Signed-off-by: David Wu <david.wu@rock-chips.com>
 
 --- a/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi
 +++ b/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi
-@@ -201,6 +201,13 @@
+@@ -200,6 +200,13 @@
  		arm,no-tick-in-suspend;
  	};
  
@@ -26,7 +26,7 @@ Signed-off-by: David Wu <david.wu@rock-chips.com>
  	xin24m: xin24m {
  		compatible = "fixed-clock";
  		clock-frequency = <24000000>;
-@@ -347,6 +354,12 @@
+@@ -346,6 +353,12 @@
  		status = "disabled";
  	};
  
@@ -39,7 +39,7 @@ Signed-off-by: David Wu <david.wu@rock-chips.com>
  	pmugrf: syscon@fdc20000 {
  		compatible = "rockchip,rk3568-pmugrf", "syscon", "simple-mfd";
  		reg = <0x0 0xfdc20000 0x0 0x10000>;
-@@ -645,11 +658,13 @@
+@@ -693,11 +706,13 @@
  		clocks = <&cru SCLK_GMAC1>, <&cru SCLK_GMAC1_RX_TX>,
  			 <&cru SCLK_GMAC1_RX_TX>, <&cru CLK_MAC1_REFOUT>,
  			 <&cru ACLK_GMAC1>, <&cru PCLK_GMAC1>,

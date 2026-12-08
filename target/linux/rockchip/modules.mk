@@ -6,11 +6,10 @@ define KernelPackage/drm-rockchip
   DEPENDS:=@TARGET_rockchip video-support +kmod-drm-kms-helper \
 	+kmod-drm-dma-helper +kmod-drm-display-helper +kmod-drm-analogix-dp \
 	+kmod-drm-dw-dp +kmod-drm-dw-hdmi +kmod-drm-dw-hdmi-cec +kmod-drm-dw-hdmi-qp \
-	+kmod-drm-dw-mipi-dsi +kmod-drm-dw-mipi-dsi2
+	+kmod-drm-dw-mipi-dsi +kmod-drm-dw-mipi-dsi2 +kmod-phy-mipi-dphy
   KCONFIG:= \
 	CONFIG_DRM_ROCKCHIP \
 	CONFIG_DRM_BRIDGE=y \
-	CONFIG_DRM_AUX_BRIDGE \
 	CONFIG_DRM_LOAD_EDID_FIRMWARE=y \
 	CONFIG_DRM_PANEL=y \
 	CONFIG_DRM_PANEL_BRIDGE=y \
@@ -31,7 +30,6 @@ define KernelPackage/drm-rockchip
 	CONFIG_PHY_ROCKCHIP_INNO_HDMI \
 	CONFIG_PHY_ROCKCHIP_SAMSUNG_HDPTX
   FILES:= \
-	$(LINUX_DIR)/drivers/gpu/drm/bridge/aux-bridge.ko \
 	$(LINUX_DIR)/drivers/gpu/drm/rockchip/rockchipdrm.ko \
 	$(LINUX_DIR)/drivers/phy/rockchip/phy-rockchip-inno-hdmi.ko \
 	$(LINUX_DIR)/drivers/phy/rockchip/phy-rockchip-samsung-hdptx.ko
@@ -97,7 +95,7 @@ $(eval $(call KernelPackage,phy-rockchip-samsung-dcphy))
 define KernelPackage/phy-rockchip-inno-csidphy
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Rockchip Innosilicon MIPI CSI DPHY
-  DEPENDS:=@TARGET_rockchip
+  DEPENDS:=@TARGET_rockchip +kmod-phy-mipi-dphy
   KCONFIG:=CONFIG_PHY_ROCKCHIP_INNO_CSIDPHY
   FILES:=$(LINUX_DIR)/drivers/phy/rockchip/phy-rockchip-inno-csidphy.ko
   AUTOLOAD:=$(call AutoProbe,phy-rockchip-inno-csidphy)
@@ -138,7 +136,7 @@ $(eval $(call KernelPackage,video-rockchip-rga))
 
 define KernelPackage/video-synopsys-hdmirx
   TITLE:=Synopsys DesignWare HDMI receiver support
-  DEPENDS:=@TARGET_rockchip +kmod-video-dma-contig +kmod-cec-core
+  DEPENDS:=@TARGET_rockchip +kmod-video-dma-contig +kmod-cec-core +kmod-hdmi
   KCONFIG:= \
 	CONFIG_VIDEO_SYNOPSYS_HDMIRX \
 	CONFIG_VIDEO_SYNOPSYS_HDMIRX_LOAD_DEFAULT_EDID=y
@@ -152,7 +150,7 @@ $(eval $(call KernelPackage,video-synopsys-hdmirx))
 
 define KernelPackage/video-dw-mipi-csi2rx
   TITLE:=Synopsys DesignWare MIPI CSI-2 receiver
-  DEPENDS:=@TARGET_rockchip +kmod-video-fwnode
+  DEPENDS:=@TARGET_rockchip +kmod-video-fwnode +kmod-phy-mipi-dphy
   KCONFIG:=CONFIG_VIDEO_DW_MIPI_CSI2RX
   FILES:=$(LINUX_DIR)/drivers/media/platform/synopsys/dw-mipi-csi2rx.ko
   AUTOLOAD:=$(call AutoProbe,dw-mipi-csi2rx)
@@ -353,10 +351,28 @@ endef
 $(eval $(call KernelPackage,iommu-vsi))
 
 
+define KernelPackage/drm-aux-bridge
+  SUBMENU:=$(VIDEO_MENU)
+  TITLE:=DRM AUX bridge support
+  DEPENDS:=@TARGET_rockchip +kmod-drm-kms-helper
+  KCONFIG:=CONFIG_DRM_AUX_BRIDGE
+  FILES:=$(LINUX_DIR)/drivers/gpu/drm/bridge/aux-bridge.ko
+  AUTOLOAD:=$(call AutoProbe,aux-bridge,1)
+  HIDDEN:=1
+endef
+
+define KernelPackage/drm-aux-bridge/description
+  Simple transparent bridge that is used by several non-DRM
+  drivers to build bridges chain.
+endef
+
+$(eval $(call KernelPackage,drm-aux-bridge))
+
+
 define KernelPackage/phy-rockchip-usbdp
   SUBMENU:=$(USB_MENU)
   TITLE:=Rockchip USBDP COMBO PHY Driver
-  DEPENDS:=@TARGET_rockchip_armv8 +PACKAGE_kmod-drm-rockchip:kmod-drm-rockchip
+  DEPENDS:=@TARGET_rockchip_armv8 +PACKAGE_kmod-drm-rockchip:kmod-drm-aux-bridge
   KCONFIG:=CONFIG_PHY_ROCKCHIP_USBDP
   FILES:=$(LINUX_DIR)/drivers/phy/rockchip/phy-rockchip-usbdp.ko
   AUTOLOAD:=$(call AutoProbe,phy-rockchip-usbdp,1)

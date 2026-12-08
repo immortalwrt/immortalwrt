@@ -29,6 +29,9 @@
 #define RTETH_838X_QM_PKT2CPU_INTPRI_CNT	3
 #define RTETH_838X_RMA_CTRL_0			(0x4300)
 #define RTETH_838X_RMA_CTRL_0_SLOW_TRAP		(2 << 2)
+/* two bits per address class: 0 forward, 1 drop, 2 trap, 3 flood */
+#define RTETH_838X_RMA_CTRL_0_LINK_LOCAL_TRAP	0x000200aa	/* OAM, 02, 03, 0E, 0X */
+#define RTETH_838X_RMA_CTRL_0_GROUP_FLOOD	0x003cff00	/* 10, 20, 21, 22, 1X, 2X */
 #define RTETH_838X_RMA_CTRL_1			(0x4304)
 #define RTETH_838X_RX_CHK_CRC_EN		BIT(3)
 #define RTETH_838X_TAG1_PROTO_MASK		GENMASK(15, 8)
@@ -133,16 +136,9 @@
 #define RTETH_930X_DMA_IF_TX_CUR_DESC_ADDR_CTRL	(0xE008)
 
 /* L2 features */
-#define RTETH_839X_TBL_ACCESS_L2_CTRL		(0x1180)
-#define RTETH_839X_TBL_ACCESS_L2_DATA(idx)	(0x1184 + ((idx) << 2))
-#define RTETH_838X_TBL_ACCESS_CTRL_0		(0x6914)
-#define RTETH_838X_TBL_ACCESS_DATA_0(idx)	(0x6918 + ((idx) << 2))
 
 #define RTETH_838X_EEE_TX_TIMER_GIGA_CTRL	(0xaa04)
 #define RTETH_838X_EEE_TX_TIMER_GELITE_CTRL	(0xaa08)
-
-#define RTETH_930X_L2_UNKN_UC_FLD_PMSK		(0x9064)
-#define RTETH_931X_L2_UNKN_UC_FLD_PMSK		(0xC8F4)
 
 #define RTETH_838X_L2_TBL_FLUSH_CTRL		(0x3370)
 #define RTETH_839X_L2_TBL_FLUSH_CTRL		(0x3ba0)
@@ -202,6 +198,7 @@
 #define RTETH_RING_OWN_HW			BIT(0)
 #define RTETH_RING_WRAP				BIT(1)
 
+#define RTETH_RX_ALIGN_LEN			96
 #define RTETH_RX_RING_SIZE			128
 #define RTETH_RX_RINGS				2
 #define RTETH_TX_RING_SIZE			16
@@ -268,6 +265,7 @@ struct rteth_rx_info {
 	struct napi_struct	napi;
 	struct page_pool	*pool;
 	struct sk_buff		*skb; /* unprocessed SKB from last receive loop */
+	bool			more; /* last RX descriptor indicated a continuation */
 	struct page		*page[RTETH_RX_RING_SIZE];
 	unsigned int		offset[RTETH_RX_RING_SIZE];
 };
@@ -330,6 +328,8 @@ struct rteth_cfg {
 	int l2_tbl_flush_ctrl;
 	void (*confirm_disable_irqs)(struct rteth_ctrl *ctrl, unsigned long *rings);
 	void (*enable_rx_irq)(struct rteth_ctrl *ctrl, int ring);
+	struct sk_buff *(*create_skb)(struct rteth_rx_info *rx, struct page *page,
+				      unsigned int offset, unsigned int frag_len);
 	void (*create_tx_header)(struct rteth_frag *frag, unsigned int dest_port, int prio);
 	bool (*decode_tag)(struct rteth_frag *frag, struct rteth_dsa_tag *tag);
 	void (*hw_en_rxtx)(struct rteth_ctrl *ctrl);

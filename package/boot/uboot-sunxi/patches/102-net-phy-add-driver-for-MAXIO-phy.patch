@@ -1,6 +1,6 @@
 --- a/drivers/net/phy/Kconfig
 +++ b/drivers/net/phy/Kconfig
-@@ -186,6 +186,9 @@ config PHY_MARVELL_10G
+@@ -187,6 +187,9 @@ config PHY_MARVELL_10G
  	help
  	  Support for the Marvell Alaska MV88X3310 and compatible PHYs.
  

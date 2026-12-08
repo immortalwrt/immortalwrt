@@ -59,7 +59,7 @@ Signed-off-by: Vinod Koul <vkoul@kernel.org>
  #include <dt-bindings/phy/phy.h>
  #include <linux/bitfield.h>
  #include <linux/bits.h>
-@@ -1414,6 +1415,7 @@ static int rk_udphy_probe(struct platfor
+@@ -1392,6 +1393,7 @@ static int rk_udphy_probe(struct platfor
  {
  	struct device *dev = &pdev->dev;
  	struct phy_provider *phy_provider;
@@ -67,7 +67,7 @@ Signed-off-by: Vinod Koul <vkoul@kernel.org>
  	struct resource *res;
  	struct rk_udphy *udphy;
  	void __iomem *base;
-@@ -1467,6 +1469,21 @@ static int rk_udphy_probe(struct platfor
+@@ -1445,6 +1447,21 @@ static int rk_udphy_probe(struct platfor
  		if (ret)
  			return ret;
  	}

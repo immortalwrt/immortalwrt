@@ -98,7 +98,7 @@ Signed-off-by: Sebastian Reichel <sebastian.reichel@collabora.com>
   * phy_configure() - Changes the phy parameters
   * @phy: the phy returned by phy_get()
   * @opts: New configuration to apply
-@@ -996,6 +1060,7 @@ struct phy *phy_create(struct device *de
+@@ -1011,6 +1075,7 @@ struct phy *phy_create(struct device *de
  	device_initialize(&phy->dev);
  	lockdep_register_key(&phy->lockdep_key);
  	mutex_init_with_key(&phy->mutex, &phy->lockdep_key);

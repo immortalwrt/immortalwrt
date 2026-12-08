@@ -96,6 +96,7 @@ mediatek_setup_interfaces()
 	netcore,n60-pro|\
 	nradio,c8-668gl|\
 	ruijie,rg-x60-pro|\
+	tplink,ex820v|\
 	unielec,u7981-01*|\
 	wavlink,wl-wn536ax6-a|\
 	zbtlink,zbt-z8102ax|\
@@ -108,6 +109,9 @@ mediatek_setup_interfaces()
 		;;
 	zbtlink,zbt-z8106ax-t)
 		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "eth1 wwan"
+		;;
+	zbtlink,zbt-z8114ax-ds)
+		ucidef_set_interfaces_lan_wan "lan1" "eth1 wwan"
 		;;
 	asiarf,ap7986-003|\
 	asus,tuf-ax4200q|\
@@ -168,7 +172,9 @@ mediatek_setup_interfaces()
 	ubnt,unifi-6-plus|\
 	wavlink,wl-wn573hx3|\
 	widelantech,wap430x|\
-	zyxel,nwa50ax-pro)
+	zyxel,nwa50ax-pro|\
+	zyxel,nwa55ax-pro|\
+	zyxel,nwa55ax-ptp)
 		ucidef_set_interface_lan "eth0"
 		;;
 	airpi,ap3000m|\
@@ -254,6 +260,8 @@ mediatek_setup_interfaces()
 	tplink,fr365-v1)
 		ucidef_set_interfaces_lan_wan "port1 port3 port4 port5 port6" "port2"
 		;;
+	mercusys,h90x-v1|\
+	mercusys,h90x-v1-ubi|\
 	tplink,tl-xdr6086|\
 	wavlink,wl-wn551x3|\
 	wavlink,wl-wn586x3|\
@@ -285,6 +293,9 @@ mediatek_setup_interfaces()
 	xiaomi,redmi-router-ax6000-stock|\
 	xiaomi,redmi-router-ax6000-ubootmod)
 		ucidef_set_interfaces_lan_wan "lan2 lan3 lan4" wan
+		;;
+	zyxel,wax300h)
+		ucidef_set_interface_lan "uplink lan1 lan2 lan3"
 		;;
 	zyxel,wx5600-t0-ubootmod)
 		ucidef_set_interface_lan "lan1 lan2"
@@ -365,6 +376,11 @@ mediatek_setup_macs()
 		wan_mac=$label_mac
 		lan_mac=$(macaddr_add "$label_mac" 1)
 		;;
+	mercusys,h90x-v1)
+		label_mac=$(get_mac_binary "/tmp/factory_data/default-mac" 0)
+		lan_mac=$label_mac
+		wan_mac=$(macaddr_add "$lan_mac" 1)
+		;;
 	mercusys,mr80x-v3|\
 	mercusys,mr85x)
 		mac_dirty=$(cat "/tmp/tp_data/default-mac" | sed -n 's/^'"MAC"'://p')
@@ -401,6 +417,10 @@ mediatek_setup_macs()
 	tplink,f65-v1)
 		label_mac=$(get_mac_binary "/tmp/factory/default-mac" 0)
 		lan_mac=$label_mac
+		;;
+	tplink,ex820v)
+		lan_mac=$(mtd_get_mac_ascii u-boot-env flashmac)
+		wan_mac=$(macaddr_add "$lan_mac" 1)
 		;;
 	tplink,fr365-v1)
 		lan_mac=$(strings /dev/mtd11 | grep 'option macaddr' | awk -F"'" '{print $2}')

@@ -20,9 +20,7 @@ Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
 
 --- a/drivers/usb/typec/tcpm/tcpci_rt1711h.c
 +++ b/drivers/usb/typec/tcpm/tcpci_rt1711h.c
-@@ -16,17 +16,10 @@
- #include <linux/usb/tcpci.h>
- #include <linux/usb/tcpm.h>
+@@ -18,13 +18,6 @@
  #include <linux/regmap.h>
  #include <linux/regulator/consumer.h>
  
@@ -36,11 +34,7 @@ Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
  #define RT1711H_PHYCTRL1	0x80
  #define RT1711H_PHYCTRL2	0x81
  
- #define RT1711H_RTCTRL4		0x93
- /* rx threshold of rd/rp: 1b0 for level 0.4V/0.7V, 1b1 for 0.35V/0.75V */
-@@ -55,12 +48,10 @@
- /* 1b0 as fixed rx threshold of rd/rp 0.55V, 1b1 depends on RTCRTL4[0] */
- #define BMCIO_RXDZEN	BIT(0)
+@@ -57,8 +50,6 @@
  
  struct rt1711h_chip_info {
  	u32 rxdz_sel;
@@ -49,11 +43,7 @@ Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
  	bool enable_pd30_extended_message;
  };
  
- struct rt1711h_chip {
- 	struct tcpci_data data;
-@@ -302,39 +293,10 @@ static int rt1711h_sw_reset(struct rt171
- 
- 	usleep_range(1000, 2000);
+@@ -304,35 +295,6 @@ static int rt1711h_sw_reset(struct rt171
  	return 0;
  }
  
@@ -89,11 +79,7 @@ Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
  static void rt1711h_unregister_tcpci_port(void *tcpci);
  
  static int rt1711h_probe(struct i2c_client *client)
- {
- 	int ret;
-@@ -349,16 +311,10 @@ static int rt1711h_probe(struct i2c_clie
- 	if (!chip)
- 		return -ENOMEM;
+@@ -351,12 +313,6 @@ static int rt1711h_probe(struct i2c_clie
  
  	chip->info = i2c_get_match_data(client);
  
@@ -106,11 +92,7 @@ Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
  	chip->data.regmap = devm_regmap_init_i2c(client,
  						 &rt1711h_regmap_config);
  	if (IS_ERR(chip->data.regmap))
- 		return PTR_ERR(chip->data.regmap);
- 
-@@ -410,39 +366,28 @@ static int rt1711h_probe(struct i2c_clie
- static void rt1711h_unregister_tcpci_port(void *tcpci)
- {
+@@ -412,27 +368,16 @@ static void rt1711h_unregister_tcpci_por
  	tcpci_unregister_port(tcpci);
  }
  
@@ -139,7 +121,7 @@ Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
  	{ "rt1711h", (kernel_ulong_t)&rt1711h },
  	{ "rt1715", (kernel_ulong_t)&rt1715 },
  	{}
- };
+@@ -440,7 +385,7 @@ static const struct i2c_device_id rt1711
  MODULE_DEVICE_TABLE(i2c, rt1711h_id);
  
  static const struct of_device_id rt1711h_of_match[] = {
@@ -148,5 +130,3 @@ Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
  	{ .compatible = "richtek,rt1711h", .data = &rt1711h },
  	{ .compatible = "richtek,rt1715", .data = &rt1715 },
  	{}
- };
- MODULE_DEVICE_TABLE(of, rt1711h_of_match);

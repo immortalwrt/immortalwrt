@@ -186,13 +186,16 @@ static bool rteth_838x_decode_tag(struct rteth_frag *frag, struct rteth_dsa_tag 
 	t->crc_error = t->reason == 13;
 
 	pr_debug("Reason: %d\n", t->reason);
-	/* A tc trap rule sets ACL_HIT */
-	if (t->reason != 2 && /* NIC_RX_REASON_RMA */
-	    t->reason != 6 && /* NIC_RX_REASON_SPECIAL_TRAP */
-	    !(frag->cpu_tag[2] & BIT(11)))
-		t->l2_offloaded = 1;
-	else
+	/* A tc trap rule sets ACL_HIT. A frame trapped for its unknown source
+	 * address, as on a locked port, sets NEW_SA and has no reason.
+	 */
+	if (t->reason == 2 || /* NIC_RX_REASON_RMA */
+	    t->reason == 6 || /* NIC_RX_REASON_SPECIAL_TRAP */
+	    frag->cpu_tag[2] & BIT(11) ||
+	    (!t->reason && frag->cpu_tag[4] & BIT(7)))
 		t->l2_offloaded = 0;
+	else
+		t->l2_offloaded = 1;
 
 	return t->l2_offloaded;
 }
@@ -207,12 +210,15 @@ static bool rteth_839x_decode_tag(struct rteth_frag *frag, struct rteth_dsa_tag 
 
 	pr_debug("Reason: %d\n", t->reason);
 	/* A tc trap rule leaves REASON 0 and sets ACL_HIT with its PIE row in
-	 * ACL_IDX. L3 rules set ACL_HIT too, from rows of their own.
+	 * ACL_IDX. L3 rules set ACL_HIT too, from rows of their own. A frame
+	 * trapped for its unknown source address, as on a locked port, sets
+	 * NEW_SA and has no reason.
 	 */
 	if ((t->reason >= 7 && t->reason <= 13) || /* NIC_RX_REASON_RMA */
 	    (t->reason >= 23 && t->reason <= 25) || /* NIC_RX_REASON_SPECIAL_TRAP */
 	    ((frag->cpu_tag[3] & BIT(15)) &&
-	     (frag->cpu_tag[2] & 0xfff) < RTL839X_PIE_L3_FIRST))
+	     (frag->cpu_tag[2] & 0xfff) < RTL839X_PIE_L3_FIRST) ||
+	    (!t->reason && frag->cpu_tag[5] & BIT(7)))
 		t->l2_offloaded = 0;
 	else
 		t->l2_offloaded = 1;
@@ -226,7 +232,11 @@ static bool rteth_93xx_decode_tag(struct rteth_frag *frag, struct rteth_dsa_tag 
 	t->queue = (frag->cpu_tag[2] >> 11) & 0x1f;
 	t->reason = frag->cpu_tag[7] & 0x3f;
 	t->crc_error = frag->cpu_tag[1] & BIT(6);
-	t->l2_offloaded = (t->reason >= 19 && t->reason <= 28) || t->reason == 55 ? 0 : 1;
+	/* A frame trapped for its unknown source address, as on a locked port,
+	 * sets NEW_SA and has no reason.
+	 */
+	t->l2_offloaded = !((t->reason >= 19 && t->reason <= 28) || t->reason == 55 ||
+			    (!t->reason && frag->cpu_tag[6] & BIT(7)));
 
 	if (t->reason != 63)
 		pr_debug("%s: Reason %d, port %d, queue %d\n", __func__, t->reason, t->port, t->queue);
@@ -444,7 +454,7 @@ static void rteth_838x_hw_en_rxtx(struct rteth_ctrl *ctrl)
 			   ctrl->cfg->tx_rx_enable, ctrl->cfg->tx_rx_enable);
 
 	/* Restart TX/RX to CPU port */
-	regmap_update_bits(ctrl->map, ctrl->cfg->dma_if_ctrl, 0x3, 0x3);
+	regmap_set_bits(ctrl->map, ctrl->cfg->mac_l2_port_ctrl, 0x3);
 	/* Set Speed, duplex, flow control
 	 * RTETH_FORCE_EN | LINK_EN | RTETH_NWAY_EN | DUP_SEL
 	 * | SPD_SEL = 0b10 | FORCE_FC_EN | PHY_MASTER_SLV_MANUAL_EN
@@ -471,11 +481,9 @@ static void rteth_839x_hw_en_rxtx(struct rteth_ctrl *ctrl)
 	/* Restart TX/RX to CPU port, enable CRC checking */
 	regmap_update_bits(ctrl->map, ctrl->cfg->mac_l2_port_ctrl, 0x3 | BIT(3), 0x3 | BIT(3));
 
-	/* CPU port joins Lookup Miss Flooding Portmask */
-	/* TODO: The code below should also work for the RTL838x */
-	regmap_write(ctrl->map, RTETH_839X_TBL_ACCESS_L2_CTRL, 0x28000);
-	regmap_update_bits(ctrl->map, RTETH_839X_TBL_ACCESS_L2_DATA(0), BIT(31), BIT(31));
-	regmap_write(ctrl->map, RTETH_839X_TBL_ACCESS_L2_CTRL, 0x38000);
+	/* Do not write multicast portmask entry 0 here. That entry is an
+	 * MDB group, not the unknown-unicast flood mask, and DSA owns it.
+	 */
 
 	/* Force CPU port link up */
 	regmap_update_bits(ctrl->map, ctrl->cfg->mac_force_mode_ctrl, 0x3, 0x3);
@@ -489,7 +497,10 @@ static void rteth_930x_hw_en_rxtx(struct rteth_ctrl *ctrl)
 	/* Restart TX/RX to CPU port, enable CRC checking */
 	regmap_set_bits(ctrl->map, ctrl->cfg->mac_l2_port_ctrl, 0x3 | BIT(4));
 
-	regmap_set_bits(ctrl->map, RTETH_930X_L2_UNKN_UC_FLD_PMSK, BIT(ctrl->cfg->cpu_port));
+	/* Do not join the CPU to L2_UNKN_UC_FLD_PMSK. DSA programs that
+	 * mask to front-panel ports only so FDB-miss unicast is not DMA'd
+	 * to the MIPS core; broadcast flood still includes the CPU.
+	 */
 	regmap_write(ctrl->map, ctrl->cfg->mac_force_mode_ctrl, 0x217);
 
 	/*
@@ -508,7 +519,10 @@ static void rteth_931x_hw_en_rxtx(struct rteth_ctrl *ctrl)
 	/* Restart TX/RX to CPU port, enable CRC checking */
 	regmap_set_bits(ctrl->map, ctrl->cfg->mac_l2_port_ctrl, 0x3 | BIT(4));
 
-	regmap_set_bits(ctrl->map, RTETH_931X_L2_UNKN_UC_FLD_PMSK, BIT(ctrl->cfg->cpu_port));
+	/* Do not join the CPU to L2_UNKN_UC_FLD_PMSK. DSA programs that
+	 * mask to front-panel ports only so FDB-miss unicast is not DMA'd
+	 * to the MIPS core; broadcast flood still includes the CPU.
+	 */
 	regmap_write(ctrl->map, ctrl->cfg->mac_force_mode_ctrl, 0x2a1d);
 }
 
@@ -636,6 +650,7 @@ static int rteth_setup_ring_buffer(struct rteth_ctrl *ctrl)
 
 		ctrl->rx_info[r].slot = 0;
 		ctrl->rx_info[r].skb = NULL;
+		ctrl->rx_info[r].more = false;
 		ctrl->rx_data[r].ring[RTETH_RX_RING_SIZE - 1] |= RTETH_RING_WRAP;
 	}
 
@@ -757,16 +772,15 @@ static void rteth_838x_hw_stop(struct rteth_ctrl *ctrl)
 {
 	u32 val;
 
-	/* Block all ports. TODO: this is an unprotected table access */
-	regmap_write(ctrl->map, RTETH_838X_TBL_ACCESS_DATA_0(0), 0x3000000);
-	regmap_write(ctrl->map, RTETH_838X_TBL_ACCESS_DATA_0(1), 0x0);
-	regmap_write(ctrl->map, RTETH_838X_TBL_ACCESS_CTRL_0, 1 << 15 | 2 << 12);
-
 	/* Disable FAST_AGE_OUT otherwise flush will hang */
 	regmap_clear_bits(ctrl->map, RTETH_838X_L2_CTRL_1, BIT(23));
 
-	/* Flush L2 address cache */
-	for (int i = 0; i <= ctrl->cfg->cpu_port; i++) {
+	/* Flush learned rows on the user ports. The CPU port holds the
+	 * static host FDB rows from assisted learning, and learning is off
+	 * there, so it has no dynamic rows to age out. Flushing it deletes
+	 * those rows. ENTRY_TYPE stays 0, as this path has always written.
+	 */
+	for (int i = 0; i < ctrl->cfg->cpu_port; i++) {
 		regmap_write(ctrl->map, ctrl->cfg->l2_tbl_flush_ctrl, BIT(26) | BIT(23) | i << 5);
 		regmap_read_poll_timeout(ctrl->map, ctrl->cfg->l2_tbl_flush_ctrl,
 					 val, !(val & BIT(26)), 100, 100000);
@@ -876,17 +890,19 @@ static void rteth_838x_set_rx_mode(struct net_device *dev)
 {
 	struct rteth_ctrl *ctrl = netdev_priv(dev);
 
-	/* Flood all classes of RMA addresses (01-80-C2-00-00-{01..2F})
-	 * CTRL_0_FULL = GENMASK(21, 0) = 0x3FFFFF
-	 */
+	/* Trap the RMA classes of 01-80-C2-00-00-0X, flood the others (up to 2F) */
 	if (!(dev->flags & (IFF_PROMISC | IFF_ALLMULTI))) {
 		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_0, 0);
 		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_1, 0);
 	}
 	if (dev->flags & IFF_ALLMULTI)
-		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_0, GENMASK(21, 0));
+		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_0,
+			     RTETH_838X_RMA_CTRL_0_LINK_LOCAL_TRAP |
+			     RTETH_838X_RMA_CTRL_0_GROUP_FLOOD);
 	if (dev->flags & IFF_PROMISC) {
-		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_0, GENMASK(21, 0));
+		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_0,
+			     RTETH_838X_RMA_CTRL_0_LINK_LOCAL_TRAP |
+			     RTETH_838X_RMA_CTRL_0_GROUP_FLOOD);
 		regmap_write(ctrl->map, RTETH_838X_RMA_CTRL_1, GENMASK(14, 0));
 	}
 
@@ -1127,28 +1143,61 @@ static int rteth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	return NETDEV_TX_OK;
 }
 
-static struct sk_buff *rteth_create_skb(struct rteth_ctrl *ctrl, int ring, int slot)
+static struct sk_buff *rteth_create_skb_unaligned(struct rteth_rx_info *rx,
+						  struct page *page, unsigned int offset,
+						  unsigned int frag_len)
 {
-	struct rteth_frag *frag = &ctrl->rx_data[ring].frag[slot];
-	unsigned int offset = ctrl->rx_info[ring].offset[slot];
-	struct page *page = ctrl->rx_info[ring].page[slot];
-	struct page_pool *pool = ctrl->rx_info[ring].pool;
+	unsigned int len = min(frag_len, RTETH_RX_ALIGN_LEN);
+	struct sk_buff *skb;
+
+	skb = napi_alloc_skb(&rx->napi, len);
+	if (unlikely(!skb))
+		return NULL;
+
+	offset += rx->ctrl->cfg->skb_headroom;
+	skb_put_data(skb, page_address(page) + offset, len);
+	if (len < frag_len)
+		skb_add_rx_frag(skb, 0, page, offset + len, frag_len - len,
+				RTETH_PPOOL_FRAG_SIZE);
+	else
+		page_pool_put_full_page(rx->pool, page, true);
+
+	return skb;
+}
+
+static struct sk_buff *rteth_create_skb_aligned(struct rteth_rx_info *rx,
+						struct page *page, unsigned int offset,
+						unsigned int frag_len)
+{
+	struct sk_buff *skb;
+
+	skb = napi_build_skb(page_address(page) + offset, RTETH_PPOOL_FRAG_SIZE);
+	if (unlikely(!skb))
+		return NULL;
+
+	skb_reserve(skb, rx->ctrl->cfg->skb_headroom);
+	skb_put(skb, frag_len);
+
+	return skb;
+}
+
+static struct sk_buff *rteth_create_skb(struct rteth_rx_info *rx, struct rteth_frag *frag)
+{
+	unsigned int offset = rx->offset[rx->slot];
+	struct page *page = rx->page[rx->slot];
+	struct rteth_ctrl *ctrl = rx->ctrl;
 	struct net_device *dev = ctrl->dev;
-	unsigned int len = frag->len;
 	struct metadata_dst *md_dst;
 	struct rteth_dsa_tag tag;
 	struct sk_buff *skb;
 
-	page_pool_dma_sync_for_cpu(pool, page, offset + ctrl->cfg->skb_headroom, len);
-	skb = napi_build_skb(page_address(page) + offset, RTETH_PPOOL_FRAG_SIZE);
+	page_pool_dma_sync_for_cpu(rx->pool, page, offset + ctrl->cfg->skb_headroom, frag->len);
+	skb = ctrl->cfg->create_skb(rx, page, offset, frag->len);
 	if (unlikely(!skb)) {
-		page_pool_put_full_page(pool, page, true);
+		page_pool_put_full_page(rx->pool, page, true);
 		return NULL;
 	}
-
-	skb_reserve(skb, ctrl->cfg->skb_headroom);
 	skb_mark_for_recycle(skb);
-	skb_put(skb, len);
 
 	ctrl->cfg->decode_tag(frag, &tag);
 	if (netdev_uses_dsa(dev) && tag.port < ctrl->cfg->cpu_port) {
@@ -1166,57 +1215,50 @@ static struct sk_buff *rteth_create_skb(struct rteth_ctrl *ctrl, int ring, int s
 	return skb;
 }
 
-static int rteth_append_skb(struct sk_buff *skb, struct rteth_ctrl *ctrl, int ring, int slot)
+static int rteth_append_skb(struct sk_buff *skb, struct rteth_rx_info *rx, unsigned int len)
 {
-	struct rteth_frag *frag = &ctrl->rx_data[ring].frag[slot];
-	unsigned int offset = ctrl->rx_info[ring].offset[slot];
-	struct page *page = ctrl->rx_info[ring].page[slot];
+	unsigned int data_offset = rx->offset[rx->slot] + rx->ctrl->cfg->skb_headroom;
 	unsigned int nr_frags = skb_shinfo(skb)->nr_frags;
-	struct page_pool *pool = ctrl->rx_info[ring].pool;
-	unsigned int len = frag->len;
+	struct page *page = rx->page[rx->slot];
 
 	if (nr_frags >= MAX_SKB_FRAGS) {
-		page_pool_put_full_page(pool, page, true);
+		page_pool_put_full_page(rx->pool, page, true);
 		return -ENOMEM;
 	}
 
-	page_pool_dma_sync_for_cpu(pool, page, offset + ctrl->cfg->skb_headroom, len);
-	skb_add_rx_frag(skb, nr_frags, page, offset + ctrl->cfg->skb_headroom,
-			len, RTETH_PPOOL_FRAG_SIZE);
+	page_pool_dma_sync_for_cpu(rx->pool, page, data_offset, len);
+	skb_add_rx_frag(skb, nr_frags, page, data_offset, len, RTETH_PPOOL_FRAG_SIZE);
 
 	return 0;
 }
 
-static int rteth_hw_receive(struct net_device *dev, int ring, int budget)
+static int rteth_hw_receive(struct rteth_rx_info *rx_info, int budget)
 {
+	struct rteth_ctrl *ctrl = rx_info->ctrl;
 	int slot, work_done = 0, rx_packets = 0, rx_bytes = 0, rx_dropped = 0, rx_errors = 0;
-	struct rteth_ctrl *ctrl = netdev_priv(dev);
-	struct rteth_rx_info *rx_info = &ctrl->rx_info[ring];
+	struct rteth_rx_data *rx_data = &ctrl->rx_data[rx_info->id];
+	struct page_pool *pool = rx_info->pool;
+	struct net_device *dev = ctrl->dev;
+	struct sk_buff *skb = rx_info->skb;
+	bool is_head, more = rx_info->more;
 	unsigned int len, new_offset;
 	struct rteth_frag *frag;
-	struct page_pool *pool;
 	struct page *new_page;
 	dma_addr_t packet_dma;
-	bool is_head, is_tail;
-	struct sk_buff *skb;
-
-	pool = rx_info->pool;
-	skb = rx_info->skb;
-	is_tail = !skb;
 
 	while (work_done < budget) {
 		slot = rx_info->slot;
-		packet_dma = ctrl->rx_data[ring].ring[slot];
+		packet_dma = rx_data->ring[slot];
 		rmb();
 
 		if (packet_dma & RTETH_RING_OWN_HW)
 			break;
 
-		frag = &ctrl->rx_data[ring].frag[slot];
+		frag = &rx_data->frag[slot];
 		len = frag->len;
-		is_head = is_tail;
-		is_tail = !frag->more;
-		if (is_tail)
+		is_head = !more;
+		more = frag->more;
+		if (!more)
 			work_done++;
 
 		if (unlikely(len > RTETH_SKB_FRAG_SIZE)) {
@@ -1240,19 +1282,17 @@ static int rteth_hw_receive(struct net_device *dev, int ring, int budget)
 		}
 
 		if (is_head) {
-			skb = rteth_create_skb(ctrl, ring, slot);
+			skb = rteth_create_skb(rx_info, frag);
 			if (unlikely(!skb)) {
 				netdev_err(dev, "skb creation failed\n");
 				rx_dropped++;
 			}
-		} else {
-			if (unlikely(rteth_append_skb(skb, ctrl, ring, slot))) {
-				netdev_err(dev, "skb append failed\n");
-				rx_dropped += rteth_free_skb(&skb);
-			}
+		} else if (unlikely(rteth_append_skb(skb, rx_info, len))) {
+			netdev_err(dev, "skb append failed\n");
+			rx_dropped += rteth_free_skb(&skb);
 		}
 
-		if (is_tail && skb) {
+		if (!more && skb) {
 			if (unlikely(skb->len < ETH_HLEN + ETH_FCS_LEN)) {
 				rx_errors += rteth_free_skb(&skb);
 			} else {
@@ -1271,12 +1311,12 @@ static int rteth_hw_receive(struct net_device *dev, int ring, int budget)
 			    new_offset + ctrl->cfg->skb_headroom;
 recycle:
 		dma_wmb();
-		ctrl->rx_data[ring].ring[slot] = packet_dma | RTETH_RING_OWN_HW;
+		rx_data->ring[slot] = packet_dma | RTETH_RING_OWN_HW;
 		rx_info->slot = (slot + 1) % RTETH_RX_RING_SIZE;
 	}
 
 	spin_lock(&ctrl->rx_lock);
-	ctrl->cfg->update_counter(ctrl, ring, work_done);
+	ctrl->cfg->update_counter(ctrl, rx_info->id, work_done);
 	dev->stats.rx_packets += rx_packets;
 	dev->stats.rx_dropped += rx_dropped;
 	dev->stats.rx_errors += rx_errors;
@@ -1284,6 +1324,7 @@ recycle:
 	spin_unlock(&ctrl->rx_lock);
 
 	rx_info->skb = skb;
+	rx_info->more = more;
 
 	return work_done;
 }
@@ -1296,7 +1337,7 @@ static int rteth_poll_rx(struct napi_struct *napi, int budget)
 
 	rteth_reclaim_tx_rings(ctrl);
 
-	work_done = rteth_hw_receive(ctrl->dev, ring, budget);
+	work_done = rteth_hw_receive(rx_q, budget);
 	if (work_done < budget && napi_complete_done(napi, work_done))
 		ctrl->cfg->enable_rx_irq(ctrl, ring);
 
@@ -1527,6 +1568,7 @@ static const struct rteth_cfg rteth_838x_cfg = {
 	.confirm_disable_irqs	= rteth_83xx_confirm_disable_irqs,
 	.enable_rx_irq		= rteth_83xx_enable_rx_irq,
 	.update_counter		= rteth_83xx_update_counter,
+	.create_skb		= rteth_create_skb_unaligned,
 	.create_tx_header	= rteth_838x_create_tx_header,
 	.decode_tag		= rteth_838x_decode_tag,
 	.hw_en_rxtx		= rteth_838x_hw_en_rxtx,
@@ -1564,6 +1606,7 @@ static const struct rteth_cfg rteth_839x_cfg = {
 	.confirm_disable_irqs	= rteth_83xx_confirm_disable_irqs,
 	.enable_rx_irq		= rteth_83xx_enable_rx_irq,
 	.update_counter		= rteth_83xx_update_counter,
+	.create_skb		= rteth_create_skb_aligned,
 	.create_tx_header	= rteth_839x_create_tx_header,
 	.decode_tag		= rteth_839x_decode_tag,
 	.hw_en_rxtx		= rteth_839x_hw_en_rxtx,
@@ -1603,6 +1646,7 @@ static const struct rteth_cfg rteth_930x_cfg = {
 	.confirm_disable_irqs	= rteth_93xx_confirm_disable_irqs,
 	.enable_rx_irq		= rteth_93xx_enable_rx_irq,
 	.update_counter		= rteth_93xx_update_counter,
+	.create_skb		= rteth_create_skb_aligned,
 	.create_tx_header	= rteth_93xx_create_tx_header,
 	.decode_tag		= rteth_93xx_decode_tag,
 	.hw_en_rxtx		= rteth_930x_hw_en_rxtx,
@@ -1641,6 +1685,7 @@ static const struct rteth_cfg rteth_931x_cfg = {
 	.confirm_disable_irqs	= rteth_93xx_confirm_disable_irqs,
 	.enable_rx_irq		= rteth_93xx_enable_rx_irq,
 	.update_counter		= rteth_93xx_update_counter,
+	.create_skb		= rteth_create_skb_aligned,
 	.create_tx_header	= rteth_93xx_create_tx_header,
 	.decode_tag		= rteth_93xx_decode_tag,
 	.hw_en_rxtx		= rteth_931x_hw_en_rxtx,

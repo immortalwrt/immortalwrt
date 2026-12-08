@@ -19,7 +19,7 @@ Signed-off-by: Vinod Koul <vkoul@kernel.org>
 
 --- a/drivers/phy/rockchip/phy-rockchip-usbdp.c
 +++ b/drivers/phy/rockchip/phy-rockchip-usbdp.c
-@@ -545,7 +545,7 @@ static void rk_udphy_usb_bvalid_enable(s
+@@ -541,7 +541,7 @@ static void rk_udphy_usb_bvalid_enable(s
   * ---------------------------------------------------------------------------
   */
  
@@ -28,7 +28,7 @@ Signed-off-by: Vinod Koul <vkoul@kernel.org>
  {
  	const struct rk_udphy_cfg *cfg = udphy->cfgs;
  	u32 value = 0;
-@@ -574,7 +574,7 @@ static void rk_udphy_dplane_select(struc
+@@ -570,7 +570,7 @@ static void rk_udphy_dplane_select(struc
  		     FIELD_PREP(DP_AUX_DOUT_SEL, udphy->dp_aux_dout_sel) | value);
  }
  
@@ -37,7 +37,7 @@ Signed-off-by: Vinod Koul <vkoul@kernel.org>
  {
  	u32 val = 0;
  	int i;
-@@ -1049,9 +1049,9 @@ static int rk_udphy_dp_phy_power_on(stru
+@@ -1025,9 +1025,9 @@ static int rk_udphy_dp_phy_power_on(stru
  	if (ret)
  		goto unlock;
  
@@ -49,7 +49,7 @@ Signed-off-by: Vinod Koul <vkoul@kernel.org>
  
  unlock:
  	mutex_unlock(&udphy->mutex);
-@@ -1069,7 +1069,7 @@ static int rk_udphy_dp_phy_power_off(str
+@@ -1045,7 +1045,7 @@ static int rk_udphy_dp_phy_power_off(str
  	struct rk_udphy *udphy = phy_get_drvdata(phy);
  
  	mutex_lock(&udphy->mutex);
