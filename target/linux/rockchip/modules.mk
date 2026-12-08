@@ -349,38 +349,3 @@ define KernelPackage/iommu-vsi/description
 endef
 
 $(eval $(call KernelPackage,iommu-vsi))
-
-
-define KernelPackage/drm-aux-bridge
-  SUBMENU:=$(VIDEO_MENU)
-  TITLE:=DRM AUX bridge support
-  DEPENDS:=@TARGET_rockchip +kmod-drm-kms-helper
-  KCONFIG:=CONFIG_DRM_AUX_BRIDGE
-  FILES:=$(LINUX_DIR)/drivers/gpu/drm/bridge/aux-bridge.ko
-  AUTOLOAD:=$(call AutoProbe,aux-bridge,1)
-  HIDDEN:=1
-endef
-
-define KernelPackage/drm-aux-bridge/description
-  Simple transparent bridge that is used by several non-DRM
-  drivers to build bridges chain.
-endef
-
-$(eval $(call KernelPackage,drm-aux-bridge))
-
-
-define KernelPackage/phy-rockchip-usbdp
-  SUBMENU:=$(USB_MENU)
-  TITLE:=Rockchip USBDP COMBO PHY Driver
-  DEPENDS:=@TARGET_rockchip_armv8 +PACKAGE_kmod-drm-rockchip:kmod-drm-aux-bridge
-  KCONFIG:=CONFIG_PHY_ROCKCHIP_USBDP
-  FILES:=$(LINUX_DIR)/drivers/phy/rockchip/phy-rockchip-usbdp.ko
-  AUTOLOAD:=$(call AutoProbe,phy-rockchip-usbdp,1)
-endef
-
-define KernelPackage/phy-rockchip-usbdp/description
-  Support the Rockchip USB3.0/DP combo PHY with Samsung IP block.
-  This is required for USB3 support on RK3588.
-endef
-
-$(eval $(call KernelPackage,phy-rockchip-usbdp))
