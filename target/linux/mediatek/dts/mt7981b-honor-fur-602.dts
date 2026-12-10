@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Copyright (C) 2026 ixmu <pengxp1996@hotmail.com>
+ * HONOR FUR-602/603 with the "default" bl-mt798x flash layout: the ubi
+ * volume keeps its stock 64 MiB size and the trailing Tracebak and foxfs
+ * partitions are left alone.
+ */
+
+/dts-v1/;
+
+#include "mt7981b-honor-fur-602.dtsi"
+
+/ {
+	model = "HONOR FUR-602/603 (stock layout)";
+	compatible = "honor,fur-602", "mediatek,mt7981";
+};
+
+&partitions {
+	partition@580000 {
+		compatible = "linux,ubi";
+		label = "ubi";
+		reg = <0x580000 0x4000000>;
+	};
+
+	partition@4580000 {
+		label = "Tracebak";
+		reg = <0x4580000 0x20000>;
+	};
+
+	partition@45a0000 {
+		label = "foxfs";
+		reg = <0x45a0000 0x3200000>;
+	};
+};
