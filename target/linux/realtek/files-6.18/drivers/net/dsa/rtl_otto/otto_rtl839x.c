@@ -117,7 +117,7 @@ static void rtl839x_set_receive_management_action(struct otto_dsa_priv *priv,
 	}
 }
 
-const struct rtldsa_config rtldsa_839x_cfg = {
+const struct otto_dsa_cfg otto_dsa_839x_cfg = {
 	.switch_ops = &rtldsa_83xx_switch_ops,
 	.phylink_mac_ops = &otto_mac_83xx_phylink_ops,
 	.stp_init = otto_stp_839x_init,
@@ -125,7 +125,6 @@ const struct rtldsa_config rtldsa_839x_cfg = {
 	.n_mst = 256,
 	.num_lag_ids = 16,
 	.cpu_port = RTL839X_CPU_PORT,
-	.fib_entries = 16384,
 	.l2_uc_tbl = RTL8390_TBL_L2_UC,
 	.l2_cam_tbl = RTL8390_TBL_L2_CAM_UC,
 	.stat_port_rst = RTL839X_STAT_PORT_RST,
@@ -168,9 +167,11 @@ const struct rtldsa_config rtldsa_839x_cfg = {
 	.vlan_port_pvid_set = otto_vlan_839x_port_pvid_set,
 	.vlan_set_igr_filter = otto_vlan_839x_set_igr_filter,
 	.vlan_set_egr_filter = otto_vlan_839x_set_egr_filter,
-	.enable_learning = otto_l2_839x_enable_learning,
-	.set_l2_new_sa_trap = otto_l2_839x_set_port_new_sa_trap,
+	.l2_enable_learning = otto_l2_839x_enable_learning,
+	.l2_read_mcast_pmask = otto_l2_839x_read_mcast_pmask,
+	.l2_set_port_new_sa_trap = otto_l2_839x_set_port_new_sa_trap,
 	.l2_set_uc_lm_act = otto_l2_839x_set_uc_lm_act,
+	.l2_write_mcast_pmask = otto_l2_839x_write_mcast_pmask,
 	.enable_flood = otto_l2_839x_enable_flood,
 	.enable_mcast_flood = otto_l2_839x_enable_mcast_flood,
 	.enable_bcast_flood = otto_l2_839x_enable_bcast_flood,
@@ -206,8 +207,6 @@ const struct rtldsa_config rtldsa_839x_cfg = {
 	.mac_set_eee = otto_mac_839x_set_eee,
 	.l2_hash_seed = otto_l2_839x_hash_seed,
 	.l2_hash_key = otto_l2_839x_hash_key,
-	.read_mcast_pmask = otto_l2_839x_read_mcast_pmask,
-	.write_mcast_pmask = otto_l2_839x_write_mcast_pmask,
 	.pie_init = otto_pie_839x_init,
 	.pie_rule_read = otto_pie_839x_rule_read,
 	.pie_rule_write = otto_pie_839x_rule_write,

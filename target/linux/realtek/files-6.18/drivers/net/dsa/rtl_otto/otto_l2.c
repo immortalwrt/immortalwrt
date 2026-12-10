@@ -10,8 +10,11 @@
 #include "otto_dsa.h"
 
 #define RTL838X_L2_CTRL_0			(0x3200)
+#define RTL838X_L2_CTRL_0_LUTCAM_EN		BIT(11)
 #define RTL839X_L2_CTRL_0			(0x3800)
+#define RTL839X_L2_CTRL_0_LUTCAM_EN		BIT(11)
 #define RTL930X_L2_CTRL				(0x8FD8)
+#define RTL930X_L2_CTRL_LUTCAM_EN		BIT(12)
 #define RTL931X_L2_CTRL				(0xC800)
 
 #define RTL838X_L2_TBL_FLUSH_CTRL		(0x3370)
@@ -103,85 +106,123 @@ int otto_l2_get_ageing_time(struct otto_dsa_priv *priv)
 	return t;
 }
 
+int otto_l2_table_init(struct otto_dsa_priv *priv)
+{
+	int hash_rows = otto_table_rows(priv->r->l2_uc_tbl);
+	int cam_rows = otto_table_rows(priv->r->l2_cam_tbl);
+
+	if (hash_rows < 0)
+		return hash_rows;
+	if (cam_rows < 0)
+		return cam_rows;
+
+	priv->l2_hash_rows = hash_rows;
+	priv->l2_rows = hash_rows + cam_rows;
+
+	return 0;
+}
+
+static bool otto_l2_in_cam(struct otto_dsa_priv *priv, int idx)
+{
+	return idx >= priv->l2_hash_rows;
+}
+
+/* Read the entry at L2 index @idx and return the seed it is looked up by, or 0
+ * if it is not valid. With a position below 4, read_l2_entry_using_hash() reads
+ * row (bucket << 2 | pos) on every family, the second hash block of RTL930x and
+ * RTL931x included.
+ */
+u64 otto_l2_read(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e)
+{
+	if (otto_l2_in_cam(priv, idx))
+		return priv->r->read_cam(idx - priv->l2_hash_rows, e);
+
+	return priv->r->read_l2_entry_using_hash(idx >> 2, idx & 0x3, e);
+}
+
+void otto_l2_write(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e)
+{
+	if (otto_l2_in_cam(priv, idx))
+		priv->r->write_cam(idx - priv->l2_hash_rows, e);
+	else
+		priv->r->write_l2_entry_using_hash(priv, idx >> 2, idx & 0x3, e);
+}
+
 static int otto_l2_hash_index(u32 key, int slot)
 {
 	return slot > 3 ? ((key >> 14) & 0xffff) | (slot & 3) : ((key << 2) | slot) & 0xffff;
 }
 
-/* Uses the seed to identify a hash bucket in the L2 using the derived hash key and then loops
- * over the entries in the bucket until either a matching entry is found or an empty slot
- * Returns the filled in otto_l2_entry and the index in the bucket when an entry was found
- * when an empty slot was found and must exist is false, the index of the slot is returned
- * when no slots are available returns -1
+/* The readers return the seed of an entry in the low 60 bits */
+static bool otto_l2_seed_match(u64 entry, u64 seed)
+{
+	return (entry & GENMASK_ULL(59, 0)) == seed;
+}
+
+/* Look @seed up in its hash bucket, then in the CAM, which takes the entries of
+ * a full bucket. An entry stays in the CAM when its bucket frees up, so only a
+ * search of the whole CAM finds it absent. Return the L2 index of the entry,
+ * read into @e. Otherwise return -ENOENT if @must_exist, else the first free
+ * index, in the bucket before the CAM, with @e cleared, or -ENOSPC.
  */
-int otto_l2_find_hash_entry(struct otto_dsa_priv *priv, u64 seed,
-			    bool must_exist, struct otto_l2_entry *e)
+static int otto_l2_lookup(struct otto_dsa_priv *priv, u64 seed, bool must_exist,
+			  struct otto_l2_entry *e)
 {
 	u32 key = priv->r->l2_hash_key(priv, seed);
-	int free_slot = -1;
+	int free_idx = -ENOSPC;
 	u64 entry;
 
-	pr_debug("%s: using key %x, for seed %016llx\n", __func__, key, seed);
-	/* Loop over all entries in the hash-bucket and over the second block on 93xx SoCs */
 	for (int i = 0; i < priv->r->l2_bucket_size; i++) {
 		entry = priv->r->read_l2_entry_using_hash(key, i, e);
-		pr_debug("valid %d, mac %016llx\n", e->valid, ether_addr_to_u64(&e->mac[0]));
-
-		/* Remember the first free slot, but keep looking: the address
-		 * may be sitting further down the bucket.
-		 */
-		if (!e->valid) {
-			if (free_slot < 0)
-				free_slot = i;
-			continue;
-		}
-
-		if ((entry & 0x0fffffffffffffffULL) == seed)
+		if (e->valid && otto_l2_seed_match(entry, seed))
 			return otto_l2_hash_index(key, i);
+		if (!e->valid && free_idx < 0)
+			free_idx = otto_l2_hash_index(key, i);
 	}
 
-	if (must_exist || free_slot < 0)
-		return -1;
+	for (int idx = priv->l2_hash_rows; idx < priv->l2_rows; idx++) {
+		entry = otto_l2_read(priv, idx, e);
+		if (e->valid && otto_l2_seed_match(entry, seed))
+			return idx;
+		if (!e->valid && free_idx < 0)
+			free_idx = idx;
+	}
 
-	/* The loop leaves the last entry it read here, valid bit included.
-	 * Reading the free slot back does not undo that on RTL930x and
-	 * RTL931x, whose readers return as soon as the valid bit is clear.
+	if (must_exist)
+		return -ENOENT;
+
+	/* The readers of RTL930x and RTL931x return as soon as they see a
+	 * clear valid bit, leaving the rest of the last valid entry in @e.
 	 */
 	memset(e, 0, sizeof(*e));
 
-	return otto_l2_hash_index(key, free_slot);
+	return free_idx;
 }
 
-/* Uses the seed to identify an entry in the CAM by looping over all its entries
- * Returns the filled in otto_l2_entry and the index in the CAM when an entry was found
- * when an empty slot was found the index of the slot is returned
- * when no slots are available returns -1
- */
-int otto_l2_find_cam_entry(struct otto_dsa_priv *priv, u64 seed,
-			   bool must_exist, struct otto_l2_entry *e)
+/* Return the L2 index of the entry for @seed, read into @e, or -ENOENT */
+int otto_l2_find(struct otto_dsa_priv *priv, u64 seed, struct otto_l2_entry *e)
 {
-	int idx = -1;
-	int cam_rows;
-	u64 entry;
+	return otto_l2_lookup(priv, seed, true, e);
+}
 
-	cam_rows = otto_table_rows(priv->r->l2_cam_tbl);
-	if (cam_rows < 0)
-		return -1;
+/* Return the L2 index of the entry for @seed, or else of a free one */
+int otto_l2_find_slot(struct otto_dsa_priv *priv, u64 seed, struct otto_l2_entry *e)
+{
+	return otto_l2_lookup(priv, seed, false, e);
+}
 
-	for (int i = 0; i < cam_rows; i++) {
-		entry = priv->r->read_cam(i, e);
-		if (!must_exist && !e->valid) {
-			if (idx < 0) /* First empty entry? */
-				idx = i;
-			break;
-		} else if ((entry & 0x0fffffffffffffffULL) == seed) {
-			pr_debug("Found entry in CAM\n");
-			idx = i;
-			break;
-		}
-	}
+/* Whether the entry at L2 index @idx, read into @e, is the one for @seed */
+bool otto_l2_holds(struct otto_dsa_priv *priv, int idx, u64 seed, struct otto_l2_entry *e)
+{
+	u64 entry = otto_l2_read(priv, idx, e);
 
-	return idx;
+	return e->valid && otto_l2_seed_match(entry, seed);
+}
+
+/* Whether an L3 next hop can forward to the entry at L2 index @idx */
+bool otto_l2_nexthop_reaches(struct otto_dsa_priv *priv, int idx)
+{
+	return priv->r->l2_cam_nexthop || !otto_l2_in_cam(priv, idx);
 }
 
 u64 otto_l2_838x_hash_seed(u64 mac, u32 vid)
@@ -268,14 +309,13 @@ static void otto_l2_838x_fill_entry(u32 r[], struct otto_l2_entry *e)
 				e->vid = e->rvid;
 			}
 			e->age = (r[0] >> 17) & 0x3;
-			e->valid = true;
 
-			/* A valid entry has one of multi-cast, aging, sa/da-blocking,
-			 * next-hop or static entry bit set
+			/* With no valid bit, a unicast entry is in use if it ages,
+			 * blocks, is static or is a next hop (Realtek GPL SDK, dal_maple_l2.c)
 			 */
-			if (!(r[0] & 0x007c0000) && !(r[1] & 0xd0000000))
-				e->valid = false;
-			else
+			e->valid = e->age || e->block_sa || e->block_da ||
+				   e->is_static || e->next_hop;
+			if (e->valid)
 				e->type = L2_UNICAST;
 		} else { /* L2 multicast */
 			pr_debug("Got L2 MC entry: %08x %08x %08x\n", r[0], r[1], r[2]);
@@ -315,7 +355,7 @@ static void otto_l2_838x_fill_row(u32 r[], struct otto_l2_entry *e)
 		/* Is it a unicast entry? check multicast bit */
 		if (!(e->mac[0] & 1)) {
 			r[0] |= e->is_static ? BIT(19) : 0;
-			r[0] |= (e->port & 0x3f) << 12;
+			r[0] |= (e->port & 0x1f) << 12;
 			r[0] |= e->vid;
 			r[1] |= e->block_da ? BIT(30) : 0;
 			r[1] |= e->block_sa ? BIT(31) : 0;
@@ -417,6 +457,9 @@ void otto_l2_838x_write_mcast_pmask(int idx, u64 portmask)
 
 void otto_l2_838x_learning_setup(struct otto_dsa_priv *priv)
 {
+	/* Look up the CAM as well, which takes the entries of a full hash bucket */
+	regmap_set_bits(priv->map, RTL838X_L2_CTRL_0, RTL838X_L2_CTRL_0_LUTCAM_EN);
+
 	/* Broadcast keeps ALL_PORTS (CPU included) so the local stack still
 	 * receives flooded BC. Unknown unicast uses FRONT_PORTS so FDB misses
 	 * are not DMA'd to the CPU.
@@ -772,6 +815,9 @@ void otto_l2_839x_write_mcast_pmask(int idx, u64 portmask)
 
 void otto_l2_839x_learning_setup(struct otto_dsa_priv *priv)
 {
+	/* Look up the CAM as well, which takes the entries of a full hash bucket */
+	regmap_set_bits(priv->map, RTL839X_L2_CTRL_0, RTL839X_L2_CTRL_0_LUTCAM_EN);
+
 	/* Broadcast keeps ALL_PORTS (CPU included). Unknown unicast uses
 	 * FRONT_PORTS so FDB misses are not DMA'd to the CPU.
 	 */
@@ -843,7 +889,8 @@ int otto_l2_839x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 	u32 val;
 	int err;
 
-	val = BIT(28) | BIT(25) | (port << 6);
+	/* STS, PORT_CMP and ENTRY_TYPE: only dynamic unicast entries of the port */
+	val = BIT(28) | BIT(25) | BIT(24) | (port << 6);
 	if (vid >= 0)
 		val |= BIT(26) | (vid << 12);
 
@@ -893,6 +940,9 @@ static int otto_l2_930x_port_new_sa_fwd(int p)
 
 void otto_l2_930x_learning_setup(struct otto_dsa_priv *priv)
 {
+	/* Look up the CAM as well, which takes the entries of a full hash bucket */
+	regmap_set_bits(priv->map, RTL930X_L2_CTRL, RTL930X_L2_CTRL_LUTCAM_EN);
+
 	/* Portmask for flooding broadcast traffic (CPU included) */
 	regmap_write(priv->map, RTL930X_L2_BC_FLD_PMSK, RTL930X_MC_PMASK_ALL_PORTS);
 
@@ -1133,8 +1183,6 @@ u64 otto_l2_930x_read_entry_using_hash(u32 hash, u32 pos, struct otto_l2_entry *
 {
 	u32 r[3];
 	u32 idx;
-	u64 mac;
-	u64 seed;
 
 	pr_debug("%s: hash %08x, pos: %d\n", __func__, hash, pos);
 
@@ -1160,18 +1208,7 @@ u64 otto_l2_930x_read_entry_using_hash(u32 hash, u32 pos, struct otto_l2_entry *
 	if (!e->valid)
 		return 0;
 
-	mac = ((u64)e->mac[0]) << 40 |
-	      ((u64)e->mac[1]) << 32 |
-	      ((u64)e->mac[2]) << 24 |
-	      ((u64)e->mac[3]) << 16 |
-	      ((u64)e->mac[4]) << 8 |
-	      ((u64)e->mac[5]);
-
-	seed = otto_l2_930x_hash_seed(mac, e->rvid);
-	pr_debug("%s: mac %016llx, seed %016llx\n", __func__, mac, seed);
-
-	/* return vid with concatenated mac as unique id */
-	return seed;
+	return otto_l2_930x_hash_seed(ether_addr_to_u64(e->mac), e->rvid);
 }
 
 void otto_l2_930x_write_entry_using_hash(struct otto_dsa_priv *priv,
@@ -1199,8 +1236,7 @@ u64 otto_l2_930x_read_cam(int idx, struct otto_l2_entry *e)
 	if (!e->valid)
 		return 0;
 
-	/* return mac with concatenated vid as unique id */
-	return ((u64)r[0] << 28) | ((r[1] & 0xffff0000) >> 4) | e->vid;
+	return otto_l2_930x_hash_seed(ether_addr_to_u64(e->mac), e->rvid);
 }
 
 void otto_l2_930x_write_cam(int idx, struct otto_l2_entry *e)
@@ -1297,6 +1333,7 @@ int otto_l2_930x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 
 	val = 0;
 	val |= BIT(26); /* compare port id */
+	val |= BIT(24); /* entry type: dynamic only */
 	val |= BIT(30); /* status - trigger flush */
 	if (vid >= 0) {
 		val |= BIT(28); /* compare VID */
@@ -1522,8 +1559,6 @@ u64 otto_l2_931x_read_entry_using_hash(u32 hash, u32 pos, struct otto_l2_entry *
 {
 	u32 r[4];
 	u32 idx;
-	u64 mac;
-	u64 seed;
 
 	pr_debug("%s: hash %08x, pos: %d\n", __func__, hash, pos);
 
@@ -1549,18 +1584,7 @@ u64 otto_l2_931x_read_entry_using_hash(u32 hash, u32 pos, struct otto_l2_entry *
 	if (!e->valid)
 		return 0;
 
-	mac = ((u64)e->mac[0]) << 40 |
-	      ((u64)e->mac[1]) << 32 |
-	      ((u64)e->mac[2]) << 24 |
-	      ((u64)e->mac[3]) << 16 |
-	      ((u64)e->mac[4]) << 8 |
-	      ((u64)e->mac[5]);
-
-	seed = otto_l2_931x_hash_seed(mac, e->rvid);
-	pr_debug("%s: mac %016llx, seed %016llx\n", __func__, mac, seed);
-
-	/* return vid with concatenated mac as unique id */
-	return seed;
+	return otto_l2_931x_hash_seed(ether_addr_to_u64(e->mac), e->rvid);
 }
 
 u64 otto_l2_931x_read_cam(int idx, struct otto_l2_entry *e)
@@ -1572,8 +1596,7 @@ u64 otto_l2_931x_read_cam(int idx, struct otto_l2_entry *e)
 	if (!e->valid)
 		return 0;
 
-	/* return mac with concatenated fid as unique id */
-	return ((((u64)(r[0] & 0xffff) << 32) | (u64)r[1]) << 12) | e->vid;
+	return otto_l2_931x_hash_seed(ether_addr_to_u64(e->mac), e->rvid);
 }
 
 void otto_l2_931x_write_cam(int idx, struct otto_l2_entry *e)
@@ -1752,6 +1775,7 @@ int otto_l2_931x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 	val = 0;
 	val |= port << 11;
 	val |= BIT(24); /* compare port id */
+	val |= BIT(22); /* entry type: dynamic only */
 	val |= BIT(28); /* status - trigger flush */
 	if (vid >= 0) {
 		err = regmap_write(priv->map, RTL931X_L2_TBL_FLUSH_CTRL + 4, vid << 20);

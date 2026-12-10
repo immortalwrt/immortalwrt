@@ -12,6 +12,7 @@
 #include "otto_dsa.h"
 
 #define RTL838X_SCHED_P_EGR_RATE_CTRL(p)	(0xC008 + (((p) << 7)))
+#define RTL838X_SCHED_P_EGR_RATE_MAX		GENMASK(17, 0)
 
 /* QoS */
 #define RTL838X_QM_INTPRI2QID_CTRL		(0x5F00)
@@ -99,6 +100,16 @@
 #define RTL930X_SWRED_RATE_SCALE		1023
 #define RTL930X_SWRED_DROP_PRECEDENCES		3
 #define RTL930X_SWRED_QUEUES			12
+#define RTL931X_FC_PORT_EGR_DROP_CTRL(port)	(0xA800 + ((port) << 2))
+#define RTL931X_FC_PORT_EGR_DROP_REF_RXCNGST	BIT(1)
+#define RTL931X_FC_PORT_EGR_DROP_SWRED		BIT(2)
+#define RTL931X_FC_Q_EGR_DROP_THR(queue, set)	(0x2618 + ((((queue) * 3) + (set)) << 2))
+#define RTL931X_FC_Q_EGR_DROP_THR_ON_MASK	GENMASK(28, 16)
+#define RTL931X_FC_Q_EGR_DROP_THR_SETS		3
+#define RTL931X_SWRED_QUEUE_DROP_RATE(queue)	(0x27C4 + ((queue) << 2))
+#define RTL931X_SWRED_QUEUE_DROP_THR(queue, dp)	(0x27F4 + ((queue) * 12) + ((dp) << 2))
+#define RTL931X_SWRED_MAX_MASK			GENMASK(28, 16)
+#define RTL931X_SWRED_MIN_MASK			GENMASK(12, 0)
 #define RTL930X_STAT_PORT_E_DROP_CNTR0(port, queue) \
 						(0xB9A4 + ((port) << 5) + ((queue) << 2))
 #define RTL930X_STAT_PORT_E_DROP_CNTR1(port, queue) \
@@ -136,7 +147,7 @@ u32 otto_qos_838x_get_egress_rate(struct otto_dsa_priv *priv, int port)
 
 	regmap_read(priv->map, RTL838X_SCHED_P_EGR_RATE_CTRL(port), &rate);
 
-	return rate & 0x3fff;
+	return rate & RTL838X_SCHED_P_EGR_RATE_MAX;
 }
 
 /* Sets the rate limit, 10MBit/s is equal to a rate value of 625 */
@@ -446,12 +457,18 @@ void otto_qos_838x_init(struct otto_dsa_priv *priv)
 	regmap_write(priv->map, RTL838X_PRI_SEL_OPRI_DEI0_REMAP, v);
 	regmap_write(priv->map, RTL838X_PRI_SEL_OPRI_DEI1_REMAP, v);
 
-	/* On all ports set scheduler type to WFQ */
-	for (int i = 0; i <= priv->r->cpu_port; i++)
+	/*
+	 * On all ports set scheduler type to WFQ. WFQ needs the egress leaky bucket of the
+	 * port: without it the port serves its queues in strict priority and ignores the
+	 * weights. Set the rate to the maximum, which does not limit, so that no rate left
+	 * behind takes effect with the bucket.
+	 */
+	for (int i = 0; i <= priv->r->cpu_port; i++) {
 		regmap_write(priv->map, RTL838X_SCHED_P_TYPE_CTRL(i), 0);
-
-	/* Enable egress scheduler for CPU-Port */
-	regmap_write_bits(priv->map, RTL838X_SCHED_LB_CTRL(priv->r->cpu_port), BIT(8), BIT(8));
+		regmap_write(priv->map, RTL838X_SCHED_P_EGR_RATE_CTRL(i),
+			     RTL838X_SCHED_P_EGR_RATE_MAX);
+		regmap_write_bits(priv->map, RTL838X_SCHED_LB_CTRL(i), BIT(8), BIT(8));
+	}
 
 	/* Enable egress drop allways on */
 	regmap_write_bits(priv->map, RTL838X_FC_P_EGR_DROP_CTRL(priv->r->cpu_port),
@@ -609,6 +626,14 @@ static void otto_qos_930x_set_fc_thresholds(struct otto_dsa_priv *priv)
 			   RTL930X_FC_GLB_SYS_UTIL_THR_MASK, 1);
 }
 
+struct otto_qos_red_ops {
+	u8 thr_bits;
+	u32 (*tail_drop)(struct otto_dsa_priv *priv, int queue);
+	void (*queue_set)(struct otto_dsa_priv *priv, int queue,
+			  const struct otto_dsa_red_cfg *cfg);
+	void (*port_set)(struct otto_dsa_priv *priv, int port, bool enable);
+};
+
 static u32 otto_qos_930x_red_tail_drop(struct otto_dsa_priv *priv, int queue)
 {
 	u32 thr = 0, v;
@@ -618,12 +643,12 @@ static u32 otto_qos_930x_red_tail_drop(struct otto_dsa_priv *priv, int queue)
 		thr = max(thr, FIELD_GET(RTL930X_FC_Q_EGR_DROP_THR_ON_MASK, v));
 	}
 
-	return FIELD_PREP(RTL930X_SWRED_MAX_MASK, thr) | FIELD_PREP(RTL930X_SWRED_MIN_MASK, thr);
+	return thr;
 }
 
 void otto_qos_930x_queue_drops_update(struct otto_dsa_priv *priv, int port)
 {
-	struct rtldsa_port *pp = &priv->ports[port];
+	struct otto_dsa_port *pp = &priv->ports[port];
 	u32 val;
 
 	for (int queue = 0; queue < MAX_PRIOS; queue++) {
@@ -638,9 +663,43 @@ void otto_qos_930x_queue_drops_update(struct otto_dsa_priv *priv, int port)
 	}
 }
 
-static int otto_qos_930x_red_apply(struct otto_dsa_priv *priv, int port)
+static void otto_qos_930x_red_queue_set(struct otto_dsa_priv *priv, int queue,
+					const struct otto_dsa_red_cfg *cfg)
 {
-	u32 *wanted = priv->ports[port].red_cfg;
+	u32 v = FIELD_PREP(RTL930X_SWRED_RATE_MASK, cfg->rate) |
+		FIELD_PREP(RTL930X_SWRED_MAX_MASK, cfg->max) |
+		FIELD_PREP(RTL930X_SWRED_MIN_MASK, cfg->min);
+
+	for (int dp = 0; dp < RTL930X_SWRED_DROP_PRECEDENCES; dp++)
+		regmap_write(priv->map, RTL930X_SWRED_QUEUE_DROP_CTRL(queue, dp), v);
+}
+
+static void otto_qos_930x_red_port_set(struct otto_dsa_priv *priv, int port, bool enable)
+{
+	if (!enable) {
+		regmap_clear_bits(priv->map, RTL930X_SWRED_PORT_CTRL, BIT(port));
+		regmap_set_bits(priv->map, RTL930X_FC_PORT_EGR_DROP_CTRL(port),
+				RTL930X_FC_PORT_EGR_DROP_REF_RXCNGST);
+		return;
+	}
+
+	/* RED only drops while the egress drop stage looks at the egress queue */
+	regmap_clear_bits(priv->map, RTL930X_FC_PORT_EGR_DROP_CTRL(port),
+			  RTL930X_FC_PORT_EGR_DROP_REF_RXCNGST);
+	regmap_set_bits(priv->map, RTL930X_SWRED_PORT_CTRL, BIT(port));
+}
+
+static const struct otto_qos_red_ops otto_qos_930x_red_ops = {
+	.thr_bits = 12,
+	.tail_drop = otto_qos_930x_red_tail_drop,
+	.queue_set = otto_qos_930x_red_queue_set,
+	.port_set = otto_qos_930x_red_port_set,
+};
+
+static int otto_qos_red_apply(struct otto_dsa_priv *priv, int port,
+			      const struct otto_qos_red_ops *ops)
+{
+	struct otto_dsa_red_cfg *wanted = priv->ports[port].red_cfg;
 	int ret = 0;
 
 	if (!memchr_inv(wanted, 0, sizeof(priv->red_cfg)))
@@ -654,49 +713,48 @@ static int otto_qos_930x_red_apply(struct otto_dsa_priv *priv, int port)
 		}
 	} else {
 		for (int queue = 0; queue < RTL930X_SWRED_QUEUES; queue++) {
-			u32 cfg = queue < MAX_PRIOS ? wanted[queue] : 0;
+			struct otto_dsa_red_cfg cfg = {};
 
-			if (!cfg)
-				cfg = otto_qos_930x_red_tail_drop(priv, queue);
+			if (queue < MAX_PRIOS)
+				cfg = wanted[queue];
 
-			for (int dp = 0; dp < RTL930X_SWRED_DROP_PRECEDENCES; dp++)
-				regmap_write(priv->map,
-					     RTL930X_SWRED_QUEUE_DROP_CTRL(queue, dp), cfg);
+			if (!cfg.max) {
+				cfg.max = ops->tail_drop(priv, queue);
+				cfg.min = cfg.max;
+			}
+
+			ops->queue_set(priv, queue, &cfg);
 		}
 
 		memcpy(priv->red_cfg, wanted, sizeof(priv->red_cfg));
 	}
 
-	/* RED only drops while the egress drop stage looks at the egress queue */
-	regmap_clear_bits(priv->map, RTL930X_FC_PORT_EGR_DROP_CTRL(port),
-			  RTL930X_FC_PORT_EGR_DROP_REF_RXCNGST);
-	regmap_set_bits(priv->map, RTL930X_SWRED_PORT_CTRL, BIT(port));
+	ops->port_set(priv, port, true);
 	priv->red_ports |= BIT_ULL(port);
 
 	return 0;
 
 disable:
 	if (priv->red_ports & BIT_ULL(port)) {
-		regmap_clear_bits(priv->map, RTL930X_SWRED_PORT_CTRL, BIT(port));
-		regmap_set_bits(priv->map, RTL930X_FC_PORT_EGR_DROP_CTRL(port),
-				RTL930X_FC_PORT_EGR_DROP_REF_RXCNGST);
+		ops->port_set(priv, port, false);
 		priv->red_ports &= ~BIT_ULL(port);
 	}
 
 	return ret;
 }
 
-int otto_qos_930x_red_set(struct otto_dsa_priv *priv, int port,
-			  const struct tc_red_qopt_offload_params **p)
+static int otto_qos_red_set(struct otto_dsa_priv *priv, int port,
+			    const struct tc_red_qopt_offload_params **p,
+			    const struct otto_qos_red_ops *ops)
 {
-	u32 *wanted = priv->ports[port].red_cfg;
+	struct otto_dsa_red_cfg *wanted = priv->ports[port].red_cfg;
 	int ret, err = 0;
 
 	for (int queue = 0; queue < MAX_PRIOS && !err; queue++) {
 		u32 min, max;
 		u64 rate;
 
-		wanted[queue] = 0;
+		wanted[queue] = (struct otto_dsa_red_cfg){};
 		if (!p[queue])
 			continue;
 
@@ -704,21 +762,29 @@ int otto_qos_930x_red_set(struct otto_dsa_priv *priv, int port,
 		max = p[queue]->max / RTL930X_SWRED_PAGE_SIZE;
 		rate = ((u64)p[queue]->probability * RTL930X_SWRED_RATE_SCALE + U32_MAX) >> 32;
 
-		if (!min || min >= max || max > FIELD_MAX(RTL930X_SWRED_MAX_MASK) ||
+		if (!min || min >= max || max >= BIT(ops->thr_bits) ||
 		    !rate || rate > FIELD_MAX(RTL930X_SWRED_RATE_MASK))
 			err = -EINVAL;
 		else
-			wanted[queue] = FIELD_PREP(RTL930X_SWRED_RATE_MASK, rate) |
-					FIELD_PREP(RTL930X_SWRED_MAX_MASK, max) |
-					FIELD_PREP(RTL930X_SWRED_MIN_MASK, min);
+			wanted[queue] = (struct otto_dsa_red_cfg){
+				.min = min,
+				.max = max,
+				.rate = rate,
+			};
 	}
 
 	if (err)
 		memset(wanted, 0, sizeof(priv->red_cfg));
 
-	ret = otto_qos_930x_red_apply(priv, port);
+	ret = otto_qos_red_apply(priv, port, ops);
 
 	return err ?: ret;
+}
+
+int otto_qos_930x_red_set(struct otto_dsa_priv *priv, int port,
+			  const struct tc_red_qopt_offload_params **p)
+{
+	return otto_qos_red_set(priv, port, p, &otto_qos_930x_red_ops);
 }
 
 void otto_qos_930x_init(struct otto_dsa_priv *priv)
@@ -779,7 +845,7 @@ void otto_qos_931x_queue_sched_set(struct otto_dsa_priv *priv, int port, int que
 
 void otto_qos_931x_queue_drops_update(struct otto_dsa_priv *priv, int port)
 {
-	struct rtldsa_port *pp = &priv->ports[port];
+	struct otto_dsa_port *pp = &priv->ports[port];
 	u32 entry[4];
 
 	if (otto_table_read(RTL9310_TBL_STAT_PORT_PRVTE_E_Q_CNTR, port, &entry))
@@ -791,6 +857,51 @@ void otto_qos_931x_queue_drops_update(struct otto_dsa_priv *priv, int port)
 		pp->queues[queue].drops += (u16)(val - pp->queues[queue].drops_hw);
 		pp->queues[queue].drops_hw = val;
 	}
+}
+
+static u32 otto_qos_931x_red_tail_drop(struct otto_dsa_priv *priv, int queue)
+{
+	u32 thr = 0, v;
+
+	for (int set = 0; set < RTL931X_FC_Q_EGR_DROP_THR_SETS; set++) {
+		regmap_read(priv->map, RTL931X_FC_Q_EGR_DROP_THR(queue, set), &v);
+		thr = max(thr, FIELD_GET(RTL931X_FC_Q_EGR_DROP_THR_ON_MASK, v));
+	}
+
+	return thr;
+}
+
+static void otto_qos_931x_red_queue_set(struct otto_dsa_priv *priv, int queue,
+					const struct otto_dsa_red_cfg *cfg)
+{
+	u32 thr = FIELD_PREP(RTL931X_SWRED_MAX_MASK, cfg->max) |
+		  FIELD_PREP(RTL931X_SWRED_MIN_MASK, cfg->min);
+
+	regmap_write(priv->map, RTL931X_SWRED_QUEUE_DROP_RATE(queue),
+		     cfg->rate | cfg->rate << 8 | cfg->rate << 16);
+	for (int dp = 0; dp < RTL930X_SWRED_DROP_PRECEDENCES; dp++)
+		regmap_write(priv->map, RTL931X_SWRED_QUEUE_DROP_THR(queue, dp), thr);
+}
+
+static void otto_qos_931x_red_port_set(struct otto_dsa_priv *priv, int port, bool enable)
+{
+	regmap_update_bits(priv->map, RTL931X_FC_PORT_EGR_DROP_CTRL(port),
+			   RTL931X_FC_PORT_EGR_DROP_REF_RXCNGST | RTL931X_FC_PORT_EGR_DROP_SWRED,
+			   enable ? RTL931X_FC_PORT_EGR_DROP_SWRED :
+				    RTL931X_FC_PORT_EGR_DROP_REF_RXCNGST);
+}
+
+static const struct otto_qos_red_ops otto_qos_931x_red_ops = {
+	.thr_bits = 13,
+	.tail_drop = otto_qos_931x_red_tail_drop,
+	.queue_set = otto_qos_931x_red_queue_set,
+	.port_set = otto_qos_931x_red_port_set,
+};
+
+int otto_qos_931x_red_set(struct otto_dsa_priv *priv, int port,
+			  const struct tc_red_qopt_offload_params **p)
+{
+	return otto_qos_red_set(priv, port, p, &otto_qos_931x_red_ops);
 }
 
 static void otto_qos_931x_set_scheduling_queue_weights(struct otto_dsa_priv *priv)

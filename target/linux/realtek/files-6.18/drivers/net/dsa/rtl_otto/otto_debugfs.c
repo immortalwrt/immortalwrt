@@ -112,7 +112,7 @@ static ssize_t rtl838x_common_write(const char __user *buffer, size_t count,
 static ssize_t stp_state_read(struct file *filp, char __user *buffer, size_t count,
 			      loff_t *ppos)
 {
-	struct rtldsa_port *p = filp->private_data;
+	struct otto_dsa_port *p = filp->private_data;
 	struct dsa_switch *ds = p->dp->ds;
 	int state = otto_stp_port_state_get(ds->priv, p->dp->index);
 
@@ -125,7 +125,7 @@ static ssize_t stp_state_read(struct file *filp, char __user *buffer, size_t cou
 static ssize_t stp_state_write(struct file *filp, const char __user *buffer,
 			       size_t count, loff_t *ppos)
 {
-	struct rtldsa_port *p = filp->private_data;
+	struct otto_dsa_port *p = filp->private_data;
 	u32 value;
 	size_t res = rtl838x_common_write(buffer, count, ppos, &value);
 
@@ -156,13 +156,13 @@ static int rtldsa_pmsks_table_raw_show(struct seq_file *m, void *v)
 		for (int j = 0; j < 4; j++) {
 			bool is_set = test_bit(i + j, priv->mc_group_bm);
 			seq_printf(m, " %c0x%016llx%c", is_set ? ' ' : '(',
-				   priv->r->read_mcast_pmask(i + j),
+				   priv->r->l2_read_mcast_pmask(i + j),
 				   is_set ? ' ' : ')');
 		}
 		seq_printf(m, "\n");
 	}
 
-	all_ports = priv->r->read_mcast_pmask(MC_PMASK_ALL_PORTS_IDX);
+	all_ports = priv->r->l2_read_mcast_pmask(MC_PMASK_ALL_PORTS_IDX);
 	seq_printf(m, "MC_PMASK_ALL_PORTS (%i): 0x%016llx\n",
 		   MC_PMASK_ALL_PORTS_IDX, all_ports);
 
@@ -195,7 +195,7 @@ static int rtldsa_pmsks_table_show(struct seq_file *m, void *v)
 		if (!test_bit(i, priv->mc_group_bm))
 			continue;
 
-		ports = priv->r->read_mcast_pmask(i);
+		ports = priv->r->l2_read_mcast_pmask(i);
 		seq_printf(m, "%04i:", i);
 		for (int j = 0; j < sizeof(ports)*8; j++)
 			if (ports & BIT_ULL(j))
@@ -203,7 +203,7 @@ static int rtldsa_pmsks_table_show(struct seq_file *m, void *v)
 		seq_printf(m, "\n");
 	}
 
-	ports = priv->r->read_mcast_pmask(MC_PMASK_ALL_PORTS_IDX);
+	ports = priv->r->l2_read_mcast_pmask(MC_PMASK_ALL_PORTS_IDX);
 	seq_printf(m, "MC_PMASK_ALL_PORTS (%i):", MC_PMASK_ALL_PORTS_IDX);
 	for (int i = 0; i < sizeof(ports)*8; i++)
 		if (ports & BIT_ULL(i))
@@ -369,7 +369,7 @@ static const struct file_operations rtldsa_vlan_table_fops = {
 static ssize_t age_out_read(struct file *filp, char __user *buffer, size_t count,
 			    loff_t *ppos)
 {
-	struct rtldsa_port *p = filp->private_data;
+	struct otto_dsa_port *p = filp->private_data;
 	struct dsa_switch *ds = p->dp->ds;
 	struct otto_dsa_priv *priv = ds->priv;
 	u32 value;
@@ -385,7 +385,7 @@ static ssize_t age_out_read(struct file *filp, char __user *buffer, size_t count
 static ssize_t age_out_write(struct file *filp, const char __user *buffer,
 			     size_t count, loff_t *ppos)
 {
-	struct rtldsa_port *p = filp->private_data;
+	struct otto_dsa_port *p = filp->private_data;
 	u32 value;
 	size_t res = rtl838x_common_write(buffer, count, ppos, &value);
 
@@ -407,7 +407,7 @@ static const struct file_operations age_out_fops = {
 static ssize_t port_egress_rate_read(struct file *filp, char __user *buffer, size_t count,
 				     loff_t *ppos)
 {
-	struct rtldsa_port *p = filp->private_data;
+	struct otto_dsa_port *p = filp->private_data;
 	struct dsa_switch *ds = p->dp->ds;
 	struct otto_dsa_priv *priv = ds->priv;
 	u32 value;
@@ -420,7 +420,7 @@ static ssize_t port_egress_rate_read(struct file *filp, char __user *buffer, siz
 static ssize_t port_egress_rate_write(struct file *filp, const char __user *buffer,
 				      size_t count, loff_t *ppos)
 {
-	struct rtldsa_port *p = filp->private_data;
+	struct otto_dsa_port *p = filp->private_data;
 	struct dsa_switch *ds = p->dp->ds;
 	struct otto_dsa_priv *priv = ds->priv;
 	u32 value;

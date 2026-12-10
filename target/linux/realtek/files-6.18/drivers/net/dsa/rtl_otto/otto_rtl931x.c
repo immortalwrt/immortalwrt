@@ -366,7 +366,7 @@ static void rtldsa_931x_led_init(struct otto_dsa_priv *priv)
 			 rtl931x_read_debug_reg(priv, 0x0600 + i * 4));
 }
 
-const struct rtldsa_config rtldsa_931x_cfg = {
+const struct otto_dsa_cfg otto_dsa_931x_cfg = {
 	.switch_ops = &rtldsa_93xx_switch_ops,
 	.phylink_mac_ops = &otto_mac_93xx_phylink_ops,
 	.stp_init = otto_stp_931x_init,
@@ -374,7 +374,6 @@ const struct rtldsa_config rtldsa_931x_cfg = {
 	.n_mst = 128,
 	.num_lag_ids = 16,
 	.cpu_port = RTL931X_CPU_PORT,
-	.fib_entries = 16384, /* TODO: has 32K but code cannot handle that */
 	.l2_uc_tbl = RTL9310_TBL_L2_UC,
 	.l2_cam_tbl = RTL9310_TBL_L2_CAM_UC,
 	.stat_port_rst = RTL931X_STAT_PORT_RST,
@@ -449,22 +448,23 @@ const struct rtldsa_config rtldsa_931x_cfg = {
 	.vlan_set_egr_filter = otto_vlan_931x_set_egr_filter,
 	.l2_hash_key = otto_l2_931x_hash_key,
 	.l2_hash_seed = otto_l2_931x_hash_seed,
-	.read_mcast_pmask = otto_l2_931x_read_mcast_pmask,
-	.write_mcast_pmask = otto_l2_931x_write_mcast_pmask,
 	.pie_init = otto_pie_931x_init,
 	.pie_rule_write = otto_pie_931x_rule_write,
 	.pie_rule_add = otto_pie_931x_rule_add,
 	.pie_rule_rm = otto_pie_931x_rule_rm,
 	.l2_learning_setup = otto_l2_931x_learning_setup,
 	.led_init = rtldsa_931x_led_init,
-	.enable_learning = otto_l2_931x_enable_learning,
-	.set_l2_new_sa_trap = otto_l2_931x_set_port_new_sa_trap,
+	.l2_enable_learning = otto_l2_931x_enable_learning,
+	.l2_read_mcast_pmask = otto_l2_931x_read_mcast_pmask,
+	.l2_set_port_new_sa_trap = otto_l2_931x_set_port_new_sa_trap,
 	.l2_set_uc_lm_act = otto_l2_931x_set_uc_lm_act,
+	.l2_write_mcast_pmask = otto_l2_931x_write_mcast_pmask,
 	.enable_flood = otto_l2_931x_enable_flood,
 	.enable_bcast_flood = otto_l2_931x_enable_bcast_flood,
 	.set_receive_management_action = rtldsa_931x_set_receive_management_action,
 	.qos_queue_sched_set = otto_qos_931x_queue_sched_set,
 	.qos_queue_drops_update = otto_qos_931x_queue_drops_update,
+	.qos_red_set = otto_qos_931x_red_set,
 	.tc_egress_shaper_set = otto_tc_931x_egress_shaper_set,
 	.tc_max_burst = U16_MAX,
 	.qos_init = otto_qos_931x_init,

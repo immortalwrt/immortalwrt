@@ -4,20 +4,20 @@ Subject: [PATCH] wifi: mac80211: let a driver report the expiry of an AP
  Removal Timer
 
 A driver with NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD learns of the
-expiry from a device event, which can come in atomic context, while
+expiry from a device event, which can come in atomic context.
 cfg80211_links_removed() needs the wiphy mutex.
 
 Add ieee80211_links_removed(), which reports the links from a wiphy
 work. A link that user space removed before the work runs is left out,
 since cfg80211 no longer holds it. The driver can report links until it
-removes the interface, which comes after the stop of the interface, so
-the teardown of the interface cancels the work as well.
+removes the interface, which comes after the stop of the interface. The
+teardown of the interface thus cancels the work as well.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/include/net/mac80211.h
 +++ b/include/net/mac80211.h
-@@ -6126,6 +6126,21 @@ void ieee80211_crit_update_done(struct i
+@@ -6161,6 +6161,21 @@ void ieee80211_crit_update_done(struct i
  				unsigned int link_id, u32 crit_update_id);
  
  /**
@@ -28,7 +28,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 + * A driver with %NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD calls this for
 + * an AP MLD when the AP Removal Timer that the Reconfiguration Multi-Link
 + * element of its beacon templates announces expired. mac80211 reports it with
-+ * %NL80211_CMD_LINKS_REMOVED, leaves the links running and ignores a link that
++ * %NL80211_CMD_LINKS_REMOVED, leaves the links valid and ignores a link that
 + * user space removed before the report.
 + *
 + * This function can be called from any context.
@@ -41,7 +41,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * @vif: &struct ieee80211_vif pointer from the add_interface callback.
 --- a/net/mac80211/ieee80211_i.h
 +++ b/net/mac80211/ieee80211_i.h
-@@ -1304,6 +1304,10 @@ struct ieee80211_sub_if_data {
+@@ -1309,6 +1309,10 @@ struct ieee80211_sub_if_data {
  	struct wiphy_work activate_links_work;
  	u16 desired_active_links;
  

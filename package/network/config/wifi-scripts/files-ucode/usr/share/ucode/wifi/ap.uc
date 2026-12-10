@@ -427,6 +427,35 @@ function iface_ftm(config, phy_features) {
 	]);
 }
 
+const MACLIST_ADDR = /^-?[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}/;
+const MACLIST_READ_LEN = 127;
+
+function maclist_read_valid(text) {
+	return substr(text, 0, 1) == '#' || match(text, MACLIST_ADDR);
+}
+
+/* hostapd_config_read_maclist() reads a line in parts of 127 bytes and checks
+ * each part as a line */
+function maclist_entry_valid(entry) {
+	for (let line in split(entry, '\n'))
+		for (let i = 0; i < length(line); i += MACLIST_READ_LEN)
+			if (!maclist_read_valid(substr(line, i, MACLIST_READ_LEN)))
+				return false;
+
+	return true;
+}
+
+/* hostapd_config_read_maclist() refuses the whole file for one invalid line */
+function maclist_filter(option, list) {
+	return filter(list ?? [], (entry) => {
+		if (maclist_entry_valid(entry))
+			return true;
+
+		warn(`Invalid ${option} entry '${entry}'\n`);
+		return false;
+	});
+}
+
 function iface_macfilter(config) {
 	let path = `/var/run/hostapd-${config.ifname}.maclist`;
 
@@ -448,17 +477,67 @@ function iface_macfilter(config) {
 
 	let file = fs.open(path, 'w');
 	if (!file) {
-		warn(`Failed to open ${path}`);
+		warn(`Failed to open ${path}\n`);
 		return;
 	}
 
-	if (config.maclist)
-		file.write(join('\n', config.maclist));
+	let maclist = maclist_filter('maclist', config.maclist);
+	if (length(maclist))
+		file.write(join('\n', maclist) + '\n');
 
 	let macfile = fs.readfile(config.macfile);
 	if (macfile)
 		file.write(macfile);
 	file.close();
+}
+
+const EPCS_EDCA = /^([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+)$/;
+
+/* IEEE Std 802.11-2024 9.4.2.27: AIFSN 2 to 15, ECWmin and ECWmax 0 to 15,
+ * ECWmin not above ECWmax */
+function epcs_edca_parse(val) {
+	let m = match(val, EPCS_EDCA);
+
+	if (!m || +m[1] < 2 || +m[1] > 15 || +m[2] > 15 || +m[3] > 15 ||
+	    +m[2] > +m[3] || +m[4] > 65535)
+		return null;
+
+	return m;
+}
+
+function iface_epcs(config) {
+	if (!config.mlo || !config.epcs)
+		return;
+
+	let path = `/var/run/hostapd-${config.ifname}.epcs`;
+	let file = fs.open(path, 'w');
+	if (!file) {
+		warn(`Failed to open ${path}\n`);
+		return;
+	}
+
+	file.write(join('\n', maclist_filter('epcs_sta', config.epcs_sta)) + '\n');
+	file.close();
+
+	append('epcs', 1);
+	append('epcs_sta_file', path);
+
+	for (let ac in [ 'be', 'bk', 'vi', 'vo' ]) {
+		let val = config[`epcs_edca_${ac}`];
+		if (val == null)
+			continue;
+
+		let m = epcs_edca_parse(val);
+		if (!m) {
+			warn(`Invalid epcs_edca_${ac} '${val}'\n`);
+			continue;
+		}
+
+		append(`epcs_ac_${ac}_aifs`, m[1]);
+		append(`epcs_ac_${ac}_cwmin`, m[2]);
+		append(`epcs_ac_${ac}_cwmax`, m[3]);
+		append(`epcs_ac_${ac}_txop_limit`, m[4]);
+	}
 }
 
 function iface_vlan(interface, config, vlans) {
@@ -714,6 +793,68 @@ export function owe_transition(config, band) {
 	return config.encryption == 'owe' && !!config.owe_transition && band != '6g';
 };
 
+const BTWT_SCHED = /^[0-9]+ [0-9]+ [0-9]+ [0-9]+( (trigger|flow_type|recommendation|dl_tid|ul_tid)=[0-9]+)*$/;
+const BTWT_OPT_MAX = { trigger: 1, flow_type: 1, recommendation: 4, dl_tid: 255, ul_tid: 255 };
+const BTWT_RECOMMENDATION_RTWT = 4;
+
+/* A restricted TWT schedule takes the IDs 1 to 30 and TID bitmaps of at least
+ * one TID; no other schedule takes TID bitmaps */
+function btwt_tids_valid(id, opts) {
+	if (opts.recommendation != BTWT_RECOMMENDATION_RTWT)
+		return opts.dl_tid == null && opts.ul_tid == null;
+
+	return id >= 1 && id <= 30 && opts.dl_tid !== 0 && opts.ul_tid !== 0;
+}
+
+/* hostapd adds a schedule within these limits alone, and a btwt line that it
+ * cannot parse fails the whole configuration */
+function btwt_sched_valid(sched) {
+	if (!match(sched, BTWT_SCHED))
+		return false;
+
+	let f = split(sched, ' ');
+	let id = +f[0], duration = +f[1], mantissa = +f[2], exponent = +f[3];
+	if (id > 31 || duration < 1 || duration > 255 || mantissa < 1 ||
+	    mantissa > 65535 || exponent > 31)
+		return false;
+
+	/* hostapd reads the first occurrence of an option */
+	let opts = {};
+	for (let opt in slice(f, 4)) {
+		let kv = split(opt, '=');
+		if (+kv[1] > BTWT_OPT_MAX[kv[0]])
+			return false;
+		opts[kv[0]] ??= +kv[1];
+	}
+
+	if (!btwt_tids_valid(id, opts))
+		return false;
+
+	/* the service periods are whole TUs apart */
+	return !((mantissa << exponent) % 1024);
+}
+
+/* hostapd knows the broadcast TWT keys with HE alone; one wifi-iface serves
+ * every link of an AP MLD */
+function iface_btwt(config, htmode) {
+	if (!wildcard(htmode ?? '', 'HE*') && !wildcard(htmode ?? '', 'EHT*'))
+		return;
+
+	if (!config.btwt) {
+		append('he_btwt_disabled', 1);
+		return;
+	}
+
+	for (let sched in config.btwt_sched) {
+		if (!btwt_sched_valid(sched)) {
+			warn(`Invalid btwt_sched '${sched}'\n`);
+			continue;
+		}
+
+		append('btwt', sched);
+	}
+}
+
 export function generate(interface, data, config, vlans, stas, phy_features) {
 	config.ctrl_interface = '/var/run/hostapd';
 
@@ -755,6 +896,8 @@ export function generate(interface, data, config, vlans, stas, phy_features) {
 	iface_ftm(config, phy_features);
 
 	iface_macfilter(config);
+
+	iface_btwt(config, data.config.htmode);
 
 	iface_vlan(interface, config, vlans);
 
@@ -799,6 +942,8 @@ export function generate(interface, data, config, vlans, stas, phy_features) {
 
 	append_vars(config, [ 'rsn_override_mlo_compat' ]);
 
+	iface_epcs(config);
+
 	/* raw options */
 	for (let raw in config.hostapd_bss_options)
 		append_raw(raw);
@@ -811,6 +956,8 @@ export function generate(interface, data, config, vlans, stas, phy_features) {
 			append_raw('mld_emlsr=0');
 		if (config.mlo_emlmr === false)
 			append_raw('mld_emlmr=0');
+		if (config.mlo_emlsr_one_link)
+			append_raw('mld_emlsr_one_link=1');
 	}
 
 	if (config.default_macaddr)

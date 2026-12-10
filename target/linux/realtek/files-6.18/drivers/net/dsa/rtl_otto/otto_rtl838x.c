@@ -106,7 +106,7 @@ static void rtl838x_set_receive_management_action(struct otto_dsa_priv *priv,
 	}
 }
 
-const struct rtldsa_config rtldsa_838x_cfg = {
+const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.switch_ops = &rtldsa_83xx_switch_ops,
 	.phylink_mac_ops = &otto_mac_83xx_phylink_ops,
 	.stp_init = otto_stp_838x_init,
@@ -114,7 +114,6 @@ const struct rtldsa_config rtldsa_838x_cfg = {
 	.n_mst = 64,
 	.num_lag_ids = 8,
 	.cpu_port = RTL838X_CPU_PORT,
-	.fib_entries = 8192,
 	.l2_uc_tbl = RTL8380_TBL_L2_UC,
 	.l2_cam_tbl = RTL8380_TBL_L2_CAM_UC,
 	.stat_port_rst = RTL838X_STAT_PORT_RST,
@@ -164,9 +163,11 @@ const struct rtldsa_config rtldsa_838x_cfg = {
 	.vlan_fwd_on_inner = otto_vlan_838x_port_forward_on_inner,
 	.vlan_set_igr_filter = otto_vlan_838x_set_igr_filter,
 	.vlan_set_egr_filter = otto_vlan_838x_set_egr_filter,
-	.enable_learning = otto_l2_838x_enable_learning,
-	.set_l2_new_sa_trap = otto_l2_838x_set_port_new_sa_trap,
+	.l2_enable_learning = otto_l2_838x_enable_learning,
+	.l2_read_mcast_pmask = otto_l2_838x_read_mcast_pmask,
+	.l2_set_port_new_sa_trap = otto_l2_838x_set_port_new_sa_trap,
 	.l2_set_uc_lm_act = otto_l2_838x_set_uc_lm_act,
+	.l2_write_mcast_pmask = otto_l2_838x_write_mcast_pmask,
 	.enable_flood = otto_l2_838x_enable_flood,
 	.enable_mcast_flood = otto_l2_838x_enable_mcast_flood,
 	.enable_bcast_flood = otto_l2_838x_enable_bcast_flood,
@@ -197,8 +198,6 @@ const struct rtldsa_config rtldsa_838x_cfg = {
 	.mac_set_eee = otto_mac_838x_set_eee,
 	.l2_hash_seed = otto_l2_838x_hash_seed,
 	.l2_hash_key = otto_l2_838x_hash_key,
-	.read_mcast_pmask = otto_l2_838x_read_mcast_pmask,
-	.write_mcast_pmask = otto_l2_838x_write_mcast_pmask,
 	.pie_init = otto_pie_838x_init,
 	.pie_rule_read = otto_pie_838x_rule_read,
 	.pie_rule_write = otto_pie_838x_rule_write,
