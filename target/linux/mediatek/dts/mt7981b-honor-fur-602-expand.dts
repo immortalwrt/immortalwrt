@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Copyright (C) 2026 ixmu <pengxp1996@hotmail.com>
+ * HONOR FUR-602/603 with the "expand(114m)" bl-mt798x flash layout: the
+ * stock Tracebak and foxfs partitions are merged into the ubi volume, which
+ * then spans 114 MiB. Select it in U-Boot with
+ * "setenv mtd_layout_label expand\(114m\); saveenv".
+ */
+
+/dts-v1/;
+
+#include "mt7981b-honor-fur-602.dtsi"
+
+/ {
+	model = "HONOR FUR-602/603 (expand 114M layout)";
+	compatible = "honor,fur-602-expand", "mediatek,mt7981";
+};
+
+&partitions {
+	partition@580000 {
+		compatible = "linux,ubi";
+		label = "ubi";
+		reg = <0x580000 0x7200000>;
+	};
+};

@@ -2288,6 +2288,72 @@ define Device/hiveton_h5000m
 endef
 TARGET_DEVICES += hiveton_h5000m
 
+define Device/honor_fur-602
+  DEVICE_VENDOR := HONOR
+  DEVICE_MODEL := FUR-602
+  DEVICE_VARIANT := (stock layout)
+  DEVICE_ALT0_VENDOR := HONOR
+  DEVICE_ALT0_MODEL := FUR-603
+  DEVICE_ALT0_VARIANT := (stock layout)
+  DEVICE_ALT1_VENDOR := HONOR
+  DEVICE_ALT1_MODEL := XT50
+  DEVICE_ALT1_VARIANT := (stock layout)
+  DEVICE_ALT2_VENDOR := HONOR
+  DEVICE_ALT2_MODEL := XU50
+  DEVICE_ALT2_VARIANT := (stock layout)
+  DEVICE_ALT3_VENDOR := HONOR
+  DEVICE_ALT3_MODEL := XC50
+  DEVICE_ALT3_VARIANT := (stock layout)
+  DEVICE_DTS := mt7981b-honor-fur-602
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware \
+	uboot-envtools
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 65536k
+  KERNEL_IN_UBI := 1
+  IMAGES += factory.bin
+  IMAGE/factory.bin := append-ubi | check-size $$$$(IMAGE_SIZE)
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+endef
+TARGET_DEVICES += honor_fur-602
+
+# bl-mt798x selects the flash layout with the mtd_layout_label environment
+# variable; this profile matches its "expand(114m)" layout, where the stock
+# Tracebak and foxfs partitions are part of the ubi volume. Switching between
+# the two profiles needs factory.bin, sysupgrade keeps the ubi volumes.
+define Device/honor_fur-602-expand
+  DEVICE_VENDOR := HONOR
+  DEVICE_MODEL := FUR-602
+  DEVICE_VARIANT := (expand 114M layout)
+  DEVICE_ALT0_VENDOR := HONOR
+  DEVICE_ALT0_MODEL := FUR-603
+  DEVICE_ALT0_VARIANT := (expand 114M layout)
+  DEVICE_ALT1_VENDOR := HONOR
+  DEVICE_ALT1_MODEL := XT50
+  DEVICE_ALT1_VARIANT := (expand 114M layout)
+  DEVICE_ALT2_VENDOR := HONOR
+  DEVICE_ALT2_MODEL := XU50
+  DEVICE_ALT2_VARIANT := (expand 114M layout)
+  DEVICE_ALT3_VENDOR := HONOR
+  DEVICE_ALT3_MODEL := XC50
+  DEVICE_ALT3_VARIANT := (expand 114M layout)
+  DEVICE_DTS := mt7981b-honor-fur-602-expand
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware \
+	uboot-envtools
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 116736k
+  KERNEL_IN_UBI := 1
+  IMAGES += factory.bin
+  IMAGE/factory.bin := append-ubi | check-size $$$$(IMAGE_SIZE)
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+endef
+TARGET_DEVICES += honor_fur-602-expand
+
 define Device/huasifei_wh3000-emmc
   DEVICE_VENDOR := Huasifei
   DEVICE_MODEL := WH3000 eMMC
