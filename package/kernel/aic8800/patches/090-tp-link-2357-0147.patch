@@ -1,0 +1,57 @@
+Add USB IDs and chipmatch for the TP-Link Archer TX1U Nano (2357:0147).
+
+TP-Link ships AIC8800DC silicon in the Archer TX1U Nano (and variants
+reported as Archer TX20U / AX300), which enumerates as 2357:0147 once its
+ROM mass-storage mode has been ejected. Nothing in the USB device table or
+in aicwf_usb_chipmatch() matches that ID, so probe() returns -ENODEV and the
+dongle stays completely dead.
+
+Map it to PRODUCT_ID_AIC8800DC rather than PRODUCT_ID_AIC8800DW on purpose:
+the TP firmware exposes a single WLAN-only USB interface, and
+aicwf_parse_usb() already handles that layout through its "AIC8800DC change
+to AIC8800DW" branch. Mapping straight to DW skips that branch and fails with
+"Number of interfaces: 1 not supported" -- the same trap hit in
+https://github.com/shenmintao/aic8800d80/issues/24
+
+This makes the device be recognised and probed; it is a prerequisite, not the
+whole story, see the commit message for the remaining firmware issue.
+
+---
+--- a/src/USB/driver_fw/drivers/aic8800/aic8800_fdrv/aicwf_usb.c
++++ b/src/USB/driver_fw/drivers/aic8800/aic8800_fdrv/aicwf_usb.c
+@@ -2396,6 +2396,14 @@
+         aicwf_usb_rx_aggr = true;
+         AICWFDBG(LOGINFO, "%s USE AIC8800DLN\r\n", __func__);
+         return 0;
++    } else if ((vid == USB_VENDOR_ID_TP_LINK) && (pid == USB_PRODUCT_ID_TP_0147)) {
++        /* TP-Link Archer TX1U Nano / TX20U: AIC8800DC silicon with a
++         * single (WLAN-only) USB interface. Map to DC so the existing
++         * "AIC8800DC change to AIC8800DW" fallback in aicwf_parse_usb()
++         * handles the 1-interface layout instead of returning -ENODEV. */
++        usb_dev->chipid = PRODUCT_ID_AIC8800DC;
++        AICWFDBG(LOGINFO, "%s USE AIC8800DC (TP-Link 2357:0147)\r\n", __func__);
++        return 0;
+     } else{
+ 		return -1;
+ 	}
+@@ -2650,6 +2658,8 @@
+ }
+ 
+ static struct usb_device_id aicwf_usb_id_table[] = {
++    /* TP-Link Archer TX1U Nano / TX20U */
++    {USB_DEVICE_AND_INTERFACE_INFO(USB_VENDOR_ID_TP_LINK, USB_PRODUCT_ID_TP_0147, 0xff, 0xff, 0xff)},
+ #ifndef CONFIG_USB_BT
+     {USB_DEVICE(USB_VENDOR_ID_AIC, USB_PRODUCT_ID_AIC8800)},
+ #else
+--- a/src/USB/driver_fw/drivers/aic8800/aic8800_fdrv/aicwf_usb.h
++++ b/src/USB/driver_fw/drivers/aic8800/aic8800_fdrv/aicwf_usb.h
+@@ -17,6 +17,9 @@
+ /* USB Device ID */
+ #define USB_VENDOR_ID_AIC                0xA69C
+ #define USB_VENDOR_ID_AIC_V2             0x368B
++/* TP-Link rebranded AIC8800DC dongles (Archer TX1U Nano / TX20U) */
++#define USB_VENDOR_ID_TP_LINK            0x2357
++#define USB_PRODUCT_ID_TP_0147           0x0147
+ 
+ #ifndef CONFIG_USB_BT
+ #define USB_PRODUCT_ID_AIC8800          0x8800
