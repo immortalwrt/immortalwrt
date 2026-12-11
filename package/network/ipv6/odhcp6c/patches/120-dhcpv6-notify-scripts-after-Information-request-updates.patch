@@ -1,0 +1,25 @@
+From f69cdb27fa8ecc6f20375f2aa890b12aca45611b Mon Sep 17 00:00:00 2001
+From: Tianling Shen <cnsztl@gmail.com>
+Date: Wed, 18 Nov 2026 14:57:38 +0800
+Subject: [PATCH] dhcpv6: notify scripts after Information-request updates
+
+An Information-request completed while bound can change configuration
+without notifying the script. Emit an updated event after a successful
+reply so the new configuration can be applied.
+
+Signed-off-by: Tianling Shen <cnsztl@gmail.com>
+---
+ src/odhcp6c.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/src/odhcp6c.c
++++ b/src/odhcp6c.c
+@@ -761,6 +761,8 @@ int main(_o_unused int argc, char* const
+ 			break;
+ 
+ 		case DHCPV6_INFO_REPLY:
++			if (res > 0 && bound)
++				notify_state_change("updated", 0, false);
+ 			dhcpv6_set_state(res < 0 ? DHCPV6_RESET : DHCPV6_BOUND);
+ 			break;
+ 
