@@ -1,0 +1,78 @@
+--- a/hostapd/config_file.c
++++ b/hostapd/config_file.c
+@@ -3538,6 +3538,8 @@
+ #endif /* CONFIG_OCV */
+ 	} else if (os_strcmp(buf, "noscan") == 0) {
+ 		conf->noscan = atoi(pos);
++	} else if (os_strcmp(buf, "intel_lar") == 0) {
++		conf->intel_lar = atoi(pos);
+ 	} else if (os_strcmp(buf, "ht_coex") == 0) {
+ 		conf->no_ht_coex = !atoi(pos);
+ 	} else if (os_strcmp(buf, "ieee80211n") == 0) {
+
+--- a/src/ap/ap_config.h
++++ b/src/ap/ap_config.h
+@@ -1144,6 +1144,7 @@
+ 	u16 ht_capab;
+ 	int noscan;
+ 	int no_ht_coex;
++	int intel_lar;
+ 	int ieee80211n;
+ 	int secondary_channel;
+ 	int no_pri_sec_switch;
+
+--- a/src/ap/hw_features.c
++++ b/src/ap/hw_features.c
+@@ -23,6 +23,16 @@
+ #include "ieee802_11.h"
+ #include "beacon.h"
+ #include "hw_features.h"
++
++#include <unistd.h>
++
++static void ieee80211n_do_nothing(struct hostapd_iface *iface)
++{
++	wpa_printf(MSG_DEBUG, "intel_lar: scan finished!");
++}
++
++static void ieee80211n_scan_channels_5g(struct hostapd_iface *iface,
++					struct wpa_driver_scan_params *params);
+ 
+ 
+ void hostapd_free_hw_features(struct hostapd_hw_modes *hw_features,
+@@ -88,6 +98,35 @@
+ 
+ 	if (hostapd_drv_none(hapd))
+ 		return -1;
++
++	/*
++	 * iwlwifi LAR (Location-Aware Regulatory) pre-scan:
++	 * make the driver scan 5 GHz channels before the hw features
++	 * (channel list) are fetched. LAR determines the regulatory
++	 * country from nearby BSSes' country IEs; when hostapd creates
++	 * the AP interface the country resets to 00 ("world"), which
++	 * disables all 5 GHz channels. A scan restores it.
++	 */
++	if (iface->conf->intel_lar && !iface->conf->noscan) {
++		struct wpa_driver_scan_params params;
++		int ret1;
++
++		os_memset(&params, 0, sizeof(params));
++		ieee80211n_scan_channels_5g(iface, &params);
++
++		ret1 = hostapd_driver_scan(iface->bss[0], &params);
++		if (ret1 == -EBUSY) {
++			wpa_printf(MSG_ERROR,
++				   "intel_lar: pre-scan busy, 5 GHz may not be usable (ret=%d)",
++				   ret1);
++		}
++		if (ret1 == 0) {
++			iface->scan_cb = ieee80211n_do_nothing;
++			wpa_printf(MSG_DEBUG, "intel_lar: pre-scan started, waiting for country update...");
++			for (int i = 0; i < 110; i++)
++				usleep(100000);
++		}
++	}
+ 	modes = hostapd_get_hw_feature_data(hapd, &num_modes, &flags,
+ 					    &dfs_domain);
+ 	if (modes == NULL) {
