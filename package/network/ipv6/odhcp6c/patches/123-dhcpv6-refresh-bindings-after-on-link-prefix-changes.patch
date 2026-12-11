@@ -1,0 +1,353 @@
+From ecf7cb9c10073bfa9c32419b03dd2dd75c9fa007 Mon Sep 17 00:00:00 2001
+From: Tianling Shen <cnsztl@gmail.com>
+Date: Wed, 18 Nov 2026 14:57:38 +0800
+Subject: [PATCH] dhcpv6: refresh bindings after on-link prefix changes
+
+New RA prefixes currently force the client through EXIT, releasing
+valid leases and restarting discovery. Queue significant on-link
+prefix changes and refresh bindings at a bound safe point instead.
+Preserve active exchanges and limit RA-triggered refresh attempts to
+one every 30 seconds. Retain stateless rediscovery when configured IAs
+may have become available.
+
+Track on-link PIOs separately from SLAAC addresses to detect L-only and
+non-/64 prefixes, equal-count replacements and explicit deprecation.
+Keep the advertised preference in a dedicated RA field, independently
+of lifetime aging.
+
+Use the first valid RA as the baseline and clear pending refreshes on
+initial binding to avoid an unnecessary Renew after acquisition. Track
+baseline initialization separately from prefix expiration and reset it
+on carrier changes. Initial learning does not consume the refresh rate
+limit, leaving it available for subsequent prefix changes.
+
+Use Renew for valid delegated prefixes and addresses, and
+Information-request for information-only configuration. Use Renew for
+IA_NA-only bindings as well to request new addresses, replacements for
+deprecated addresses and updated lifetimes before T1.
+
+Fixes: 038407eca8a4 ("dhcpv6: restart DHCPv6 on receipt of RA containing a new prefix")
+Signed-off-by: Tianling Shen <cnsztl@gmail.com>
+---
+ src/dhcpv6.c  | 38 ++++++++++++++++++++++++++++++++++++
+ src/odhcp6c.c | 54 +++++++++++++++++++++++++++++++++++++++++----------
+ src/odhcp6c.h |  5 ++++-
+ src/ra.c      | 38 +++++++++++++++++++++++++++++++++++-
+ src/ra.h      |  2 +-
+ 5 files changed, 124 insertions(+), 13 deletions(-)
+
+--- a/src/dhcpv6.c
++++ b/src/dhcpv6.c
+@@ -2222,6 +2222,44 @@ int dhcpv6_promote_server_cand(void)
+ 	return ret;
+ }
+ 
++/* RFC9915 §18.2.12: Significant on-link prefix changes trigger Renew
++ * for valid delegated prefixes, Confirm for addresses only, or
++ * Information-request for information-only configuration.
++ *
++ * Use Renew for address-only bindings as well to request new addresses,
++ * replacements for deprecated addresses and updated lifetimes before T1.
++ * See https://github.com/openwrt/odhcp6c/pull/119.
++ */
++void dhcpv6_refresh(int mode)
++{
++	enum dhcpv6_state next = mode == DHCPV6_STATEFUL ? DHCPV6_RESET : DHCPV6_INFO;
++	size_t len;
++	struct odhcp6c_entry *entries;
++
++	odhcp6c_expire(false);
++	dhcpv6_calc_refresh_timers();
++	entries = odhcp6c_get_state(STATE_IA_PD, &len);
++	for (size_t i = 0; i < len / sizeof(*entries); i++)
++		if (entries[i].valid) {
++			next = DHCPV6_RENEW;
++			// Keep omitted IAs due for renewal across timer recalculation.
++			entries[i].t1 = 0;
++		}
++
++	entries = odhcp6c_get_state(STATE_IA_NA, &len);
++	for (size_t i = 0; i < len / sizeof(*entries); i++)
++		if (entries[i].valid) {
++			next = DHCPV6_RENEW;
++			entries[i].t1 = 0;
++		}
++
++	// An early Renew runs until the remaining T2, as if T1 had expired.
++	if (next == DHCPV6_RENEW)
++		t1 = 0;
++	dhcpv6_retx[DHCPV6_MSG_UNKNOWN].is_retransmit = false;
++	dhcpv6_set_state(next);
++}
++
+ int dhcpv6_send_request(enum dhcpv6_msg req_msg_type)
+ {
+ 	struct dhcpv6_retx *retx = &dhcpv6_retx[req_msg_type];
+--- a/src/odhcp6c.c
++++ b/src/odhcp6c.c
+@@ -56,6 +56,9 @@ static void odhcp6c_cleanup(void);
+ 
+ static uint8_t *state_data[_STATE_MAX] = {NULL};
+ static size_t state_len[_STATE_MAX] = {0};
++static bool odhcp6c_server_advertised(void);
++static bool ra_refresh_pending;
++static uint64_t ra_refresh_after;
+ 
+ static volatile bool signal_io = false;
+ static volatile bool signal_usr1 = false;
+@@ -596,10 +599,11 @@ int main(_o_unused int argc, char* const
+ 
+ 	while (!terminate) { // Main logic
+ 		int poll_res;
+-		bool signalled = odhcp6c_signal_process();
++		bool signalled = odhcp6c_signal_process(mode);
+ 
+ 		switch (dhcpv6_get_state()) {
+ 		case DHCPV6_INIT:
++			ra_refresh_pending = false;
+ 			odhcp6c_clear_state(STATE_SERVER_ID);
+ 			odhcp6c_clear_state(STATE_SERVER_ADDR);
+ 			odhcp6c_clear_state(STATE_IA_NA);
+@@ -675,6 +679,8 @@ int main(_o_unused int argc, char* const
+ 
+ 		case DHCPV6_BOUND:
+ 			if (!bound) {
++				// Acquisition already refreshed the configuration.
++				ra_refresh_pending = false;
+ 				bound = true;
+ 				if (mode == DHCPV6_STATELESS) {
+ 					notice("entering stateless-mode on %s", ifname);
+@@ -789,6 +795,7 @@ int main(_o_unused int argc, char* const
+ 			break;
+ 
+ 		case DHCPV6_EXIT:
++			ra_refresh_pending = false;
+ 			odhcp6c_expire(false);
+ 
+ 			size_t ia_pd_len, ia_na_len, server_id_len;
+@@ -817,6 +824,7 @@ int main(_o_unused int argc, char* const
+ 			break;
+ 
+ 		case DHCPV6_RESET:
++			ra_refresh_pending = false;
+ 			if (!client_id_param)
+ 				odhcp6c_clear_state(STATE_CLIENT_ID);
+ 
+@@ -840,9 +848,32 @@ int main(_o_unused int argc, char* const
+ 			break;
+ 		}
+ 
++		// Consume replies before starting an RA-triggered exchange.
++		if (ra_refresh_pending && bound &&
++				(dhcpv6_get_state() == DHCPV6_BOUND ||
++				 dhcpv6_get_state() == DHCPV6_BOUND_PROCESSING)) {
++			uint64_t now = odhcp6c_get_milli_time();
++			if (now >= ra_refresh_after) {
++				ra_refresh_pending = false;
++				ra_refresh_after = now + 30000;
++				// Reconsider configured IAs when a server becomes available.
++				if (mode == DHCPV6_STATELESS && odhcp6c_server_advertised() &&
++						(config_dhcp->ia_na_mode != IA_MODE_NONE ||
++						 config_dhcp->ia_pd_mode != IA_MODE_NONE))
++					dhcpv6_set_state(DHCPV6_RESET);
++				else
++					dhcpv6_refresh(mode);
++			}
++		}
++
+ 		if (signal_usr2 || signal_term)
+ 			dhcpv6_set_state(DHCPV6_EXIT);
+ 
++		if (ra_refresh_pending && bound && dhcpv6_get_state() == DHCPV6_BOUND_PROCESSING) {
++			uint64_t now = odhcp6c_get_milli_time();
++			dhcpv6_set_state_timeout(ra_refresh_after > now ? ra_refresh_after - now : 1);
++		}
++
+ 		int timeout = dhcpv6_get_state_timeout();
+ 
+ #ifdef WITH_UBUS
+@@ -949,7 +980,7 @@ static uint8_t* odhcp6c_resize_state(enu
+ 	return n;
+ }
+ 
+-static bool odhcp6c_server_advertised()
++static bool odhcp6c_server_advertised(void)
+ {
+ 	size_t len;
+ 	uint8_t *start = odhcp6c_get_state(STATE_RA_ROUTE, &len);
+@@ -969,23 +1000,24 @@ static bool odhcp6c_server_advertised()
+ 	return false;
+ }
+ 
+-bool odhcp6c_signal_process(void)
++bool odhcp6c_signal_process(int mode)
+ {
+ 	while (signal_io) {
+ 		signal_io = false;
+ 
+ 		size_t old_ra_prefix_size = state_len[STATE_RA_PREFIX];
+-		bool ra_updated = ra_process();
++		bool server_was_advertised = odhcp6c_server_advertised();
++		bool prefix_changed = false;
++		bool ra_updated = ra_process(&prefix_changed);
+ 
+ 		if (ra_link_up()) {
+ 			signal_usr2 = true;
+ 			ra = false;
+-		} else if (old_ra_prefix_size != state_len[STATE_RA_PREFIX] &&
+-				odhcp6c_server_advertised()) {
+-			// Restart DHCPv6 transaction when router advertisement flags
+-			// show presence of a DHCPv6 server and new prefixes were
+-			// added to STATE_RA_PREFIX state
+-			signal_usr2 = true;
++			ra_refresh_pending = false;
++		} else if (prefix_changed || (mode == DHCPV6_STATELESS &&
++				odhcp6c_server_advertised() &&
++				(!server_was_advertised || old_ra_prefix_size != state_len[STATE_RA_PREFIX]))) {
++			ra_refresh_pending = true;
+ 		}
+ 
+ 		if (ra_updated && (bound || config_dhcp->allow_slaac_only)) {
+@@ -1102,6 +1134,7 @@ bool odhcp6c_update_entry(enum odhcp6c_s
+ 		x->t1 = new->t1;
+ 		x->t2 = new->t2;
+ 		x->iaid = new->iaid;
++		x->ra_preferred = new->ra_preferred;
+ 	} else if (odhcp6c_add_state(state, new, odhcp6c_entry_size(new))) {
+ 		return false;
+ 	}
+@@ -1155,6 +1188,7 @@ void odhcp6c_expire(bool expire_ia_pd)
+ 	last_update = now;
+ 
+ 	odhcp6c_expire_list(STATE_RA_PREFIX, elapsed, true);
++	odhcp6c_expire_list(STATE_RA_ONLINK, elapsed, true);
+ 	odhcp6c_expire_list(STATE_RA_ROUTE, elapsed, true);
+ 	odhcp6c_expire_list(STATE_RA_DNS, elapsed, true);
+ 	odhcp6c_expire_list(STATE_RA_SEARCH, elapsed, true);
+--- a/src/odhcp6c.h
++++ b/src/odhcp6c.h
+@@ -445,6 +445,7 @@ enum odhcp6c_state {
+ 	STATE_SIP_FQDN,
+ 	STATE_RA_ROUTE,
+ 	STATE_RA_PREFIX,
++	STATE_RA_ONLINK,
+ 	STATE_RA_DNS,
+ 	STATE_RA_SEARCH,
+ 	STATE_AFTR_NAME,
+@@ -510,6 +511,7 @@ struct odhcp6c_entry {
+ 	uint8_t exclusion_length;
+ 	struct in6_addr target;
+ 	int16_t priority;
++	bool ra_preferred;
+ 	uint32_t valid;
+ 	uint32_t preferred;
+ 	uint32_t t1;
+@@ -561,6 +563,7 @@ struct odhcp6c_opt_cfg {
+ int init_dhcpv6(const char *ifname);
+ int dhcpv6_get_ia_mode(void);
+ int dhcpv6_promote_server_cand(void);
++void dhcpv6_refresh(int mode);
+ int dhcpv6_send_request(enum dhcpv6_msg type);
+ int dhcpv6_receive_response(enum dhcpv6_msg type);
+ enum dhcpv6_state dhcpv6_get_state(void);
+@@ -590,7 +593,7 @@ ssize_t script_unhexlify(uint8_t *dst, s
+ void script_hexlify(char *dst, const uint8_t *src, size_t len);
+ void script_call(const char *status, int delay, bool resume);
+ 
+-bool odhcp6c_signal_process(void);
++bool odhcp6c_signal_process(int mode);
+ uint64_t odhcp6c_get_milli_time(void);
+ int odhcp6c_random(void *buf, size_t len);
+ bool odhcp6c_is_bound(void);
+--- a/src/ra.c
++++ b/src/ra.c
+@@ -50,6 +50,7 @@
+ 
+ static bool nocarrier = false;
+ static bool ptp_link = false;
++static bool ra_onlink_initialized = false;
+ 
+ static int sock = -1, rtnl = -1;
+ static int if_index = 0;
+@@ -282,6 +283,8 @@ bool ra_link_up(void)
+ 	if (ret) {
+ 		notice("carrier => %i event on %s", (int)!nocarrier, if_name);
+ 
++		odhcp6c_clear_state(STATE_RA_ONLINK);
++		ra_onlink_initialized = false;
+ 		rs_attempt = 0;
+ 		ra_send_rs(SIGALRM);
+ 	}
+@@ -499,7 +502,32 @@ int ra_get_retransmit(void)
+ 	return ra_retransmit;
+ }
+ 
+-bool ra_process(void)
++static bool ra_update_onlink(struct odhcp6c_entry *entry)
++{
++	struct odhcp6c_entry prefix = *entry;
++	bool significant = false;
++	size_t len;
++	struct odhcp6c_entry *old = odhcp6c_get_state(STATE_RA_ONLINK, &len);
++
++	// Ignore host bits in a PIO's prefix identity.
++	for (unsigned int bit = prefix.length; bit < 128; bit++)
++		prefix.target.s6_addr[bit / 8] &= ~(0x80 >> (bit % 8));
++
++	for (size_t i = 0; i < len / sizeof(*old); i++) {
++		if (old[i].length != prefix.length ||
++				memcmp(&old[i].target, &prefix.target, sizeof(prefix.target)))
++			continue;
++		significant = old[i].ra_preferred && !prefix.preferred;
++		goto update;
++	}
++	significant = prefix.valid > 0;
++update:
++	// Remember advertised preference independently of lifetime aging.
++	prefix.ra_preferred = !!prefix.preferred;
++	return odhcp6c_update_entry(STATE_RA_ONLINK, &prefix, 0) && significant;
++}
++
++bool ra_process(bool *prefix_changed)
+ {
+ 	bool found = false;
+ 	bool changed = false;
+@@ -531,6 +559,7 @@ bool ra_process(void)
+ 		};
+ 		struct icmpv6_opt *opt;
+ 		uint32_t router_valid;
++		bool onlink_changed = false;
+ 		int hlim = 0;
+ 
+ 		ssize_t len = recvmsg(sock, &msg, MSG_DONTWAIT);
+@@ -659,6 +688,9 @@ bool ra_process(void)
+ 						|| entry->valid < entry->preferred)
+ 					continue;
+ 
++				if (pinfo->nd_opt_pi_flags_reserved & ND_OPT_PI_FLAG_ONLINK)
++					onlink_changed |= ra_update_onlink(entry);
++
+ 				if ((pinfo->nd_opt_pi_flags_reserved & ND_OPT_PI_FLAG_ONLINK) && !ptp_link)
+ 					changed |= odhcp6c_update_entry(STATE_RA_ROUTE, entry,
+ 									ra_holdoff_interval);
+@@ -752,6 +784,10 @@ bool ra_process(void)
+ 			}
+ 		}
+ 
++		// The first valid RA establishes the baseline for all its PIOs.
++		*prefix_changed |= ra_onlink_initialized && onlink_changed;
++		ra_onlink_initialized = true;
++
+ 		if (ra_options & RA_RDNSS_DEFAULT_LIFETIME) {
+ 			int states[2] = {STATE_RA_DNS, STATE_RA_SEARCH};
+ 
+--- a/src/ra.h
++++ b/src/ra.h
+@@ -69,6 +69,6 @@ int ra_init(const char *ifname, const st
+ 	    ra_ifid_mode_t ifid_mode, unsigned int options,
+ 	    unsigned int holdoff_interval);
+ bool ra_link_up(void);
+-bool ra_process(void);
++bool ra_process(bool *prefix_changed);
+ 
+ #endif /* _RA_H_ */

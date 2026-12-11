@@ -1,0 +1,71 @@
+From f845389206f2a17b68d45941844781663cf80d0f Mon Sep 17 00:00:00 2001
+From: Tianling Shen <cnsztl@gmail.com>
+Date: Wed, 18 Nov 2026 14:57:38 +0800
+Subject: [PATCH] dhcpv6: recalculate lease timers from aged IA entries
+
+The bound reply handler subtracts elapsed time using a separate clock
+that spans exchanges and can count elapsed time twice. Recalculate the
+remaining timers from the IA entries after aging them instead.
+
+Apply Reconfigure timer overrides after recalculation so an accepted
+Renew or Rebind request remains due immediately.
+
+Signed-off-by: Tianling Shen <cnsztl@gmail.com>
+---
+ src/dhcpv6.c | 33 +++++----------------------------
+ 1 file changed, 5 insertions(+), 28 deletions(-)
+
+--- a/src/dhcpv6.c
++++ b/src/dhcpv6.c
+@@ -1270,14 +1270,14 @@ static int dhcpv6_handle_reconfigure(enu
+ 		}
+ 	}
+ 
++	if (msg != DHCPV6_MSG_UNKNOWN)
++		dhcpv6_handle_reply(orig, rc, NULL, NULL, NULL);
++
+ 	if (msg == DHCPV6_MSG_REBIND && t2 != UINT32_MAX)
+ 		t2 = 0;
+ 	if ((msg == DHCPV6_MSG_REBIND || msg == DHCPV6_MSG_RENEW) && t1 != UINT32_MAX)
+ 		t1 = 0;
+ 
+-	if (msg != DHCPV6_MSG_UNKNOWN)
+-		dhcpv6_handle_reply(orig, rc, NULL, NULL, NULL);
+-
+ 	return (msg == DHCPV6_MSG_UNKNOWN? -1: (int)msg);
+ }
+ 
+@@ -1439,31 +1439,8 @@ static int dhcpv6_handle_reply(enum dhcp
+ 
+ 	odhcp6c_expire(true);
+ 
+-	if (orig == DHCPV6_MSG_UNKNOWN) {
+-		static time_t last_update = 0;
+-		time_t now = odhcp6c_get_milli_time() / 1000;
+-
+-		uint32_t elapsed = (last_update > 0) ? now - last_update : 0;
+-		last_update = now;
+-
+-		if (t1 != UINT32_MAX)
+-			t1 -= elapsed;
+-
+-		if (t2 != UINT32_MAX)
+-			t2 -= elapsed;
+-
+-		if (t3 != UINT32_MAX)
+-			t3 -= elapsed;
+-
+-		if (t1 < 0)
+-			t1 = 0;
+-
+-		if (t2 < 0)
+-			t2 = 0;
+-
+-		if (t3 < 0)
+-			t3 = 0;
+-	}
++	if (orig == DHCPV6_MSG_UNKNOWN)
++		dhcpv6_calc_refresh_timers();
+ 
+ 	if (orig == DHCPV6_MSG_REQUEST && !odhcp6c_is_bound()) {
+ 		// Delete NA and PD we have in the state from the Advert

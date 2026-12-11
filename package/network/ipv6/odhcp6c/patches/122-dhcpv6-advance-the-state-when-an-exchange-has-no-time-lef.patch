@@ -1,0 +1,29 @@
+From 6f1eb5f9808233bd50831ced67402166ee63c580 Mon Sep 17 00:00:00 2001
+From: Tianling Shen <cnsztl@gmail.com>
+Date: Wed, 18 Nov 2026 14:57:38 +0800
+Subject: [PATCH] dhcpv6: advance the state when an exchange has no time left
+
+A zero timeout returns before advancing the sending state, leaving the
+client retrying the same state. Initialize the round timestamps and
+advance to processing so the expired exchange can finish normally.
+
+Signed-off-by: Tianling Shen <cnsztl@gmail.com>
+---
+ src/dhcpv6.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+--- a/src/dhcpv6.c
++++ b/src/dhcpv6.c
+@@ -2261,8 +2261,11 @@ int dhcpv6_send_request(enum dhcpv6_msg
+ 		else if (req_msg_type == DHCPV6_MSG_REBIND)
+ 			retx->timeout = (t3 > t2) ? t3 - t2 : ((t2 == UINT32_MAX) ? UINT32_MAX : 0);
+ 
+-		if (retx->timeout == 0)
++		if (retx->timeout == 0) {
++			retx->start = retx->round_start = retx->round_end = odhcp6c_get_milli_time();
++			dhcpv6_next_state();
+ 			return -1;
++		}
+ 
+ 		notice("Starting %s transaction (timeout %"PRIu64"s, max rc %d)",
+ 			retx->name, retx->timeout, retx->max_rc);
