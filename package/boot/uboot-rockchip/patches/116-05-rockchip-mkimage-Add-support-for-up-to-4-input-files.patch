@@ -24,7 +24,7 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
 
 --- a/tools/rkcommon.c
 +++ b/tools/rkcommon.c
-@@ -167,17 +167,15 @@ static struct spl_info spl_infos[] = {
+@@ -168,17 +168,15 @@ static struct spl_info spl_infos[] = {
  /**
   * struct spl_params - spl params parsed in check_params()
   *
@@ -48,7 +48,7 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
  };
  
  static struct spl_params spl_params = { 0 };
-@@ -257,31 +255,32 @@ int rkcommon_check_params(struct image_t
+@@ -258,31 +256,32 @@ int rkcommon_check_params(struct image_t
  	if (!rkcommon_get_spl_info(params->imagename))
  		goto err_spl_info;
  
@@ -96,7 +96,7 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
  		return EXIT_FAILURE;
  	}
  
-@@ -348,7 +347,7 @@ static void rkcommon_set_header0(void *b
+@@ -349,7 +348,7 @@ static void rkcommon_set_header0(void *b
  	hdr->magic = cpu_to_le32(RK_MAGIC);
  	hdr->disable_rc4 = cpu_to_le32(!rkcommon_need_rc4_spl(params));
  	hdr->init_offset = cpu_to_le16(init_offset);
@@ -105,7 +105,7 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
  
  	/*
  	 * init_boot_size needs to be set, as it is read by the BootROM
-@@ -358,10 +357,11 @@ static void rkcommon_set_header0(void *b
+@@ -359,10 +358,11 @@ static void rkcommon_set_header0(void *b
  	 * see https://patch.msgid.link/CANbgqAQ5p-fE4T-Ye9UAMs-nRGU8AP_yxDf+5SbZbP8bxLa0dg@mail.gmail.com/
  	 * for a more detailed explanation by Andy Yan
  	 */
@@ -120,7 +120,7 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
  	hdr->init_boot_size = cpu_to_le16(init_boot_size / RK_BLK_SIZE);
  
  	rc4_encode(buf, RK_BLK_SIZE, rc4_key);
-@@ -371,7 +371,6 @@ static void rkcommon_set_header0_v2(void
+@@ -372,7 +372,6 @@ static void rkcommon_set_header0_v2(void
  {
  	struct header0_info_v2 *hdr = buf;
  	uint32_t sector_offset, image_sector_count;
@@ -128,7 +128,7 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
  	uint8_t *image_ptr = NULL;
  	int i;
  
-@@ -379,19 +378,17 @@ static void rkcommon_set_header0_v2(void
+@@ -380,19 +379,17 @@ static void rkcommon_set_header0_v2(void
  	memset(buf, '\0', sector_offset * RK_BLK_SIZE);
  	hdr->magic = cpu_to_le32(RK_MAGIC_V2);
  	hdr->boot_flag = cpu_to_le32(HASH_SHA256);
@@ -152,7 +152,7 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
  			       hdr->images[i].hash);
  		sector_offset = sector_offset + image_sector_count;
  	}
-@@ -418,13 +415,13 @@ void rkcommon_set_header(void *buf,  str
+@@ -419,13 +416,13 @@ void rkcommon_set_header(void *buf,  str
  
  		if (rkcommon_need_rc4_spl(params))
  			rkcommon_rc4_encode_spl(buf, header_size,
@@ -170,7 +170,7 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
  		}
  	}
  }
-@@ -662,8 +659,9 @@ int rkcommon_vrec_header(struct image_to
+@@ -663,8 +660,9 @@ int rkcommon_vrec_header(struct image_to
  	 * We need to store the original file-size (i.e. before padding), as
  	 * imagetool does not set this during its adjustment of file_size.
  	 */
@@ -182,7 +182,7 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
  
  	params->file_size = rkcommon_get_aligned_size(params,
  						      params->orig_file_size);
-@@ -750,16 +748,13 @@ err_close:
+@@ -751,16 +749,13 @@ err_close:
  
  int rockchip_copy_image(int ifd, struct image_tool_params *params)
  {

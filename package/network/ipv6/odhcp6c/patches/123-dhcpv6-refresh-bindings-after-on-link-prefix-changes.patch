@@ -261,15 +261,15 @@ Signed-off-by: Tianling Shen <cnsztl@gmail.com>
  bool odhcp6c_is_bound(void);
 --- a/src/ra.c
 +++ b/src/ra.c
-@@ -50,6 +50,7 @@
+@@ -49,6 +49,7 @@
+ #endif
  
  static bool nocarrier = false;
- static bool ptp_link = false;
 +static bool ra_onlink_initialized = false;
  
  static int sock = -1, rtnl = -1;
  static int if_index = 0;
-@@ -282,6 +283,8 @@ bool ra_link_up(void)
+@@ -274,6 +275,8 @@ bool ra_link_up(void)
  	if (ret) {
  		notice("carrier => %i event on %s", (int)!nocarrier, if_name);
  
@@ -278,7 +278,7 @@ Signed-off-by: Tianling Shen <cnsztl@gmail.com>
  		rs_attempt = 0;
  		ra_send_rs(SIGALRM);
  	}
-@@ -499,7 +502,32 @@ int ra_get_retransmit(void)
+@@ -491,7 +494,32 @@ int ra_get_retransmit(void)
  	return ra_retransmit;
  }
  
@@ -312,7 +312,7 @@ Signed-off-by: Tianling Shen <cnsztl@gmail.com>
  {
  	bool found = false;
  	bool changed = false;
-@@ -531,6 +559,7 @@ bool ra_process(void)
+@@ -523,6 +551,7 @@ bool ra_process(void)
  		};
  		struct icmpv6_opt *opt;
  		uint32_t router_valid;
@@ -320,17 +320,20 @@ Signed-off-by: Tianling Shen <cnsztl@gmail.com>
  		int hlim = 0;
  
  		ssize_t len = recvmsg(sock, &msg, MSG_DONTWAIT);
-@@ -659,6 +688,9 @@ bool ra_process(void)
+@@ -651,9 +680,11 @@ bool ra_process(void)
  						|| entry->valid < entry->preferred)
  					continue;
  
-+				if (pinfo->nd_opt_pi_flags_reserved & ND_OPT_PI_FLAG_ONLINK)
+-				if (pinfo->nd_opt_pi_flags_reserved & ND_OPT_PI_FLAG_ONLINK)
++				if (pinfo->nd_opt_pi_flags_reserved & ND_OPT_PI_FLAG_ONLINK) {
 +					onlink_changed |= ra_update_onlink(entry);
-+
- 				if ((pinfo->nd_opt_pi_flags_reserved & ND_OPT_PI_FLAG_ONLINK) && !ptp_link)
  					changed |= odhcp6c_update_entry(STATE_RA_ROUTE, entry,
  									ra_holdoff_interval);
-@@ -752,6 +784,10 @@ bool ra_process(void)
++				}
+ 
+ 				if (!(pinfo->nd_opt_pi_flags_reserved & ND_OPT_PI_FLAG_AUTO) ||
+ 						pinfo->nd_opt_pi_prefix_len != 64)
+@@ -744,6 +775,10 @@ bool ra_process(void)
  			}
  		}
  

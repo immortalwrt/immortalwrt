@@ -413,13 +413,13 @@ static void otto_pie_838x_read_templated(u32 r[], struct pie_rule *pr, enum rtl8
 
 		switch (field_type) {
 		case RTL838X_TEMPLATE_FIELD_SPM0:
-			pr->spm = (pr->spn << 16) | data;
-			pr->spm_m = (pr->spn << 16) | data_m;
+		case RTL838X_TEMPLATE_FIELD_SPM1: {
+			int shift = 16 * (field_type - RTL838X_TEMPLATE_FIELD_SPM0);
+
+			pr->spm |= (u64)data << shift;
+			pr->spm_m |= (u64)data_m << shift;
 			break;
-		case RTL838X_TEMPLATE_FIELD_SPM1:
-			pr->spm = data;
-			pr->spm_m = data_m;
-			break;
+		}
 		case RTL838X_TEMPLATE_FIELD_OTAG:
 			pr->otag = data;
 			pr->otag_m = data_m;
@@ -427,38 +427,38 @@ static void otto_pie_838x_read_templated(u32 r[], struct pie_rule *pr, enum rtl8
 		case RTL838X_TEMPLATE_FIELD_SMAC0:
 			pr->smac[4] = data >> 8;
 			pr->smac[5] = data;
-			pr->smac_m[4] = data >> 8;
-			pr->smac_m[5] = data;
+			pr->smac_m[4] = data_m >> 8;
+			pr->smac_m[5] = data_m;
 			break;
 		case RTL838X_TEMPLATE_FIELD_SMAC1:
 			pr->smac[2] = data >> 8;
 			pr->smac[3] = data;
-			pr->smac_m[2] = data >> 8;
-			pr->smac_m[3] = data;
+			pr->smac_m[2] = data_m >> 8;
+			pr->smac_m[3] = data_m;
 			break;
 		case RTL838X_TEMPLATE_FIELD_SMAC2:
 			pr->smac[0] = data >> 8;
 			pr->smac[1] = data;
-			pr->smac_m[0] = data >> 8;
-			pr->smac_m[1] = data;
+			pr->smac_m[0] = data_m >> 8;
+			pr->smac_m[1] = data_m;
 			break;
 		case RTL838X_TEMPLATE_FIELD_DMAC0:
 			pr->dmac[4] = data >> 8;
 			pr->dmac[5] = data;
-			pr->dmac_m[4] = data >> 8;
-			pr->dmac_m[5] = data;
+			pr->dmac_m[4] = data_m >> 8;
+			pr->dmac_m[5] = data_m;
 			break;
 		case RTL838X_TEMPLATE_FIELD_DMAC1:
 			pr->dmac[2] = data >> 8;
 			pr->dmac[3] = data;
-			pr->dmac_m[2] = data >> 8;
-			pr->dmac_m[3] = data;
+			pr->dmac_m[2] = data_m >> 8;
+			pr->dmac_m[3] = data_m;
 			break;
 		case RTL838X_TEMPLATE_FIELD_DMAC2:
 			pr->dmac[0] = data >> 8;
 			pr->dmac[1] = data;
-			pr->dmac_m[0] = data >> 8;
-			pr->dmac_m[1] = data;
+			pr->dmac_m[0] = data_m >> 8;
+			pr->dmac_m[1] = data_m;
 			break;
 		case RTL838X_TEMPLATE_FIELD_ETHERTYPE:
 			pr->ethertype = data;
@@ -473,46 +473,59 @@ static void otto_pie_838x_read_templated(u32 r[], struct pie_rule *pr, enum rtl8
 			pr->field_range_check_m = data_m;
 			break;
 		case RTL838X_TEMPLATE_FIELD_SIP0:
-			pr->sip = data;
-			pr->sip_m = data_m;
+			pr->sip = (pr->sip & 0xffff0000) | data;
+			pr->sip_m = (pr->sip_m & 0xffff0000) | data_m;
+			pr->sip6.s6_addr16[7] = htons(data);
+			pr->sip6_m.s6_addr16[7] = htons(data_m);
 			break;
+
 		case RTL838X_TEMPLATE_FIELD_SIP1:
-			pr->sip = (pr->sip << 16) | data;
-			pr->sip_m = (pr->sip << 16) | data_m;
+			pr->sip = (pr->sip & 0xffff) | ((u32)data << 16);
+			pr->sip_m = (pr->sip_m & 0xffff) | ((u32)data_m << 16);
+			pr->sip6.s6_addr16[6] = htons(data);
+			pr->sip6_m.s6_addr16[6] = htons(data_m);
 			break;
+
 		case RTL838X_TEMPLATE_FIELD_SIP2:
-			pr->is_ipv6 = true;
-			/* Make use of limitiations on the position of the match values */
-			ipv6_addr_set(&pr->sip6, pr->sip, r[5 - i / 2],
-				      r[4 - i / 2], r[3 - i / 2]);
-			ipv6_addr_set(&pr->sip6_m, pr->sip_m, r[5 - i / 2],
-				      r[4 - i / 2], r[3 - i / 2]);
 		case RTL838X_TEMPLATE_FIELD_SIP3:
 		case RTL838X_TEMPLATE_FIELD_SIP4:
 		case RTL838X_TEMPLATE_FIELD_SIP5:
 		case RTL838X_TEMPLATE_FIELD_SIP6:
-		case RTL838X_TEMPLATE_FIELD_SIP7:
-			break;
-		case RTL838X_TEMPLATE_FIELD_DIP0:
-			pr->dip = data;
-			pr->dip_m = data_m;
-			break;
-		case RTL838X_TEMPLATE_FIELD_DIP1:
-			pr->dip = (pr->dip << 16) | data;
-			pr->dip_m = (pr->dip << 16) | data_m;
-			break;
-		case RTL838X_TEMPLATE_FIELD_DIP2:
+		case RTL838X_TEMPLATE_FIELD_SIP7: {
+			int w = 5 - (field_type - RTL838X_TEMPLATE_FIELD_SIP2);
+
 			pr->is_ipv6 = true;
-			ipv6_addr_set(&pr->dip6, pr->dip, r[5 - i / 2],
-				      r[4 - i / 2], r[3 - i / 2]);
-			ipv6_addr_set(&pr->dip6_m, pr->dip_m, r[5 - i / 2],
-				      r[4 - i / 2], r[3 - i / 2]);
+			pr->sip6.s6_addr16[w] = htons(data);
+			pr->sip6_m.s6_addr16[w] = htons(data_m);
+			break;
+		}
+		case RTL838X_TEMPLATE_FIELD_DIP0:
+			pr->dip = (pr->dip & 0xffff0000) | data;
+			pr->dip_m = (pr->dip_m & 0xffff0000) | data_m;
+			pr->dip6.s6_addr16[7] = htons(data);
+			pr->dip6_m.s6_addr16[7] = htons(data_m);
+			break;
+
+		case RTL838X_TEMPLATE_FIELD_DIP1:
+			pr->dip = (pr->dip & 0xffff) | ((u32)data << 16);
+			pr->dip_m = (pr->dip_m & 0xffff) | ((u32)data_m << 16);
+			pr->dip6.s6_addr16[6] = htons(data);
+			pr->dip6_m.s6_addr16[6] = htons(data_m);
+			break;
+
+		case RTL838X_TEMPLATE_FIELD_DIP2:
 		case RTL838X_TEMPLATE_FIELD_DIP3:
 		case RTL838X_TEMPLATE_FIELD_DIP4:
 		case RTL838X_TEMPLATE_FIELD_DIP5:
 		case RTL838X_TEMPLATE_FIELD_DIP6:
-		case RTL838X_TEMPLATE_FIELD_DIP7:
+		case RTL838X_TEMPLATE_FIELD_DIP7: {
+			int w = 5 - (field_type - RTL838X_TEMPLATE_FIELD_DIP2);
+
+			pr->is_ipv6 = true;
+			pr->dip6.s6_addr16[w] = htons(data);
+			pr->dip6_m.s6_addr16[w] = htons(data_m);
 			break;
+		}
 		case RTL838X_TEMPLATE_FIELD_IP_TOS_PROTO:
 			pr->tos_proto = data;
 			pr->tos_proto_m = data_m;
@@ -820,30 +833,23 @@ static void otto_pie_838x_rule_dump_raw(u32 r[])
 	pr_debug("Sel    : %08x\n", r[17]);
 }
 
-// Currently not used
-// static void otto_pie_838x_rule_dump(struct  pie_rule *pr)
-// {
-// 	pr_debug("Drop: %d, fwd: %d, ovid: %d, ivid: %d, flt: %d, log: %d, rmk: %d, meter: %d tagst: %d, mir: %d, nopri: %d, cpupri: %d, otpid: %d, itpid: %d, shape: %d\n",
-// 		pr->drop, pr->fwd_sel, pr->ovid_sel, pr->ivid_sel, pr->flt_sel, pr->log_sel, pr->rmk_sel, pr->log_sel, pr->tagst_sel, pr->mir_sel, pr->nopri_sel,
-// 		pr->cpupri_sel, pr->otpid_sel, pr->itpid_sel, pr->shaper_sel);
-// 	if (pr->fwd_sel)
-// 		pr_debug("FWD: %08x\n", pr->fwd_data);
-// 	pr_debug("TID: %x, %x\n", pr->tid, pr->tid_m);
-// }
-
 int otto_pie_838x_rule_read(struct otto_dsa_priv *priv, int idx, struct  pie_rule *pr)
 {
-	int tbl = otto_table_acquire(RTL8380_TBL_IACL);
-	u32 r[18];
-	int block = idx / PIE_BLOCK_SIZE;
-	u32 t_select;
-
-	regmap_read(priv->map, RTL838X_ACL_BLK_TMPLTE_CTRL(block), &t_select);
+	int tbl, err, block = idx / PIE_BLOCK_SIZE;
+	u32 r[18], t_select;
 
 	memset(pr, 0, sizeof(*pr));
-	__otto_table_read(tbl, idx, &r);
 
+	tbl = otto_table_acquire(RTL8380_TBL_IACL);
+	if (tbl < 0)
+		return tbl;
+
+	err = regmap_read(priv->map, RTL838X_ACL_BLK_TMPLTE_CTRL(block), &t_select);
+	if (!err)
+		err = __otto_table_read(tbl, idx, &r);
 	otto_table_release(tbl);
+	if (err)
+		return err;
 
 	otto_pie_838x_read_fixed_fields(r, pr);
 	if (!pr->valid)
@@ -890,8 +896,6 @@ int otto_pie_838x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rul
 		pr_err("Rule actions too complex\n");
 		goto errout;
 	}
-
-/*	otto_pie_838x_rule_dump_raw(r); */
 
 	__otto_table_write(tbl, idx, &r);
 	otto_table_release(tbl);
@@ -1391,13 +1395,15 @@ static void otto_pie_839x_read_templated(u32 r[], struct pie_rule *pr, enum rtl8
 
 		switch (field_type) {
 		case RTL839X_TEMPLATE_FIELD_SPM0:
-			pr->spm = (pr->spn << 16) | data;
-			pr->spm_m = (pr->spn << 16) | data_m;
-			break;
 		case RTL839X_TEMPLATE_FIELD_SPM1:
-			pr->spm = data;
-			pr->spm_m = data_m;
+		case RTL839X_TEMPLATE_FIELD_SPM2:
+		case RTL839X_TEMPLATE_FIELD_SPM3: {
+			int shift = 16 * (field_type - RTL839X_TEMPLATE_FIELD_SPM0);
+
+			pr->spm |= (u64)data << shift;
+			pr->spm_m |= (u64)data_m << shift;
 			break;
+		}
 		case RTL839X_TEMPLATE_FIELD_OTAG:
 			pr->otag = data;
 			pr->otag_m = data_m;
@@ -1405,38 +1411,38 @@ static void otto_pie_839x_read_templated(u32 r[], struct pie_rule *pr, enum rtl8
 		case RTL839X_TEMPLATE_FIELD_SMAC0:
 			pr->smac[4] = data >> 8;
 			pr->smac[5] = data;
-			pr->smac_m[4] = data >> 8;
-			pr->smac_m[5] = data;
+			pr->smac_m[4] = data_m >> 8;
+			pr->smac_m[5] = data_m;
 			break;
 		case RTL839X_TEMPLATE_FIELD_SMAC1:
 			pr->smac[2] = data >> 8;
 			pr->smac[3] = data;
-			pr->smac_m[2] = data >> 8;
-			pr->smac_m[3] = data;
+			pr->smac_m[2] = data_m >> 8;
+			pr->smac_m[3] = data_m;
 			break;
 		case RTL839X_TEMPLATE_FIELD_SMAC2:
 			pr->smac[0] = data >> 8;
 			pr->smac[1] = data;
-			pr->smac_m[0] = data >> 8;
-			pr->smac_m[1] = data;
+			pr->smac_m[0] = data_m >> 8;
+			pr->smac_m[1] = data_m;
 			break;
 		case RTL839X_TEMPLATE_FIELD_DMAC0:
 			pr->dmac[4] = data >> 8;
 			pr->dmac[5] = data;
-			pr->dmac_m[4] = data >> 8;
-			pr->dmac_m[5] = data;
+			pr->dmac_m[4] = data_m >> 8;
+			pr->dmac_m[5] = data_m;
 			break;
 		case RTL839X_TEMPLATE_FIELD_DMAC1:
 			pr->dmac[2] = data >> 8;
 			pr->dmac[3] = data;
-			pr->dmac_m[2] = data >> 8;
-			pr->dmac_m[3] = data;
+			pr->dmac_m[2] = data_m >> 8;
+			pr->dmac_m[3] = data_m;
 			break;
 		case RTL839X_TEMPLATE_FIELD_DMAC2:
 			pr->dmac[0] = data >> 8;
 			pr->dmac[1] = data;
-			pr->dmac_m[0] = data >> 8;
-			pr->dmac_m[1] = data;
+			pr->dmac_m[0] = data_m >> 8;
+			pr->dmac_m[1] = data_m;
 			break;
 		case RTL839X_TEMPLATE_FIELD_ETHERTYPE:
 			pr->ethertype = data;
@@ -1447,26 +1453,32 @@ static void otto_pie_839x_read_templated(u32 r[], struct pie_rule *pr, enum rtl8
 			pr->itag_m = data_m;
 			break;
 		case RTL839X_TEMPLATE_FIELD_SIP0:
-			pr->sip = data;
-			pr->sip_m = data_m;
+			pr->sip = (pr->sip & 0xffff0000) | data;
+			pr->sip_m = (pr->sip_m & 0xffff0000) | data_m;
+			pr->sip6.s6_addr16[7] = htons(data);
+			pr->sip6_m.s6_addr16[7] = htons(data_m);
 			break;
+
 		case RTL839X_TEMPLATE_FIELD_SIP1:
-			pr->sip = (pr->sip << 16) | data;
-			pr->sip_m = (pr->sip << 16) | data_m;
+			pr->sip = (pr->sip & 0xffff) | ((u32)data << 16);
+			pr->sip_m = (pr->sip_m & 0xffff) | ((u32)data_m << 16);
+			pr->sip6.s6_addr16[6] = htons(data);
+			pr->sip6_m.s6_addr16[6] = htons(data_m);
 			break;
+
 		case RTL839X_TEMPLATE_FIELD_SIP2:
-			pr->is_ipv6 = true;
-			/* Make use of limitiations on the position of the match values */
-			ipv6_addr_set(&pr->sip6, pr->sip, r[5 - i / 2],
-				      r[4 - i / 2], r[3 - i / 2]);
-			ipv6_addr_set(&pr->sip6_m, pr->sip_m, r[5 - i / 2],
-				      r[4 - i / 2], r[3 - i / 2]);
 		case RTL839X_TEMPLATE_FIELD_SIP3:
 		case RTL839X_TEMPLATE_FIELD_SIP4:
 		case RTL839X_TEMPLATE_FIELD_SIP5:
 		case RTL839X_TEMPLATE_FIELD_SIP6:
-		case RTL839X_TEMPLATE_FIELD_SIP7:
+		case RTL839X_TEMPLATE_FIELD_SIP7: {
+			int w = 5 - (field_type - RTL839X_TEMPLATE_FIELD_SIP2);
+
+			pr->is_ipv6 = true;
+			pr->sip6.s6_addr16[w] = htons(data);
+			pr->sip6_m.s6_addr16[w] = htons(data_m);
 			break;
+		}
 
 		case RTL839X_TEMPLATE_FIELD_DIP0:
 			pr->dip = (pr->dip & 0xffff0000) | data;
@@ -1744,8 +1756,6 @@ int otto_pie_839x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rul
 	otto_pie_839x_write_templated(r, pr, rtl839x_fixed_templates[(t_select >> (pr->tid * 3)) & 0x7]);
 
 	otto_pie_839x_write_action(r, pr);
-
-/*	otto_pie_839x_rule_dump_raw(r); */
 
 	err = __otto_table_write(tbl, idx, &r);
 	otto_table_release(tbl);
@@ -2232,51 +2242,6 @@ static void otto_pie_930x_write_templated(u32 r[], struct pie_rule *pr, enum rtl
 		}
 	}
 }
-
-// Currently not used
-// static void otto_pie_930x_read_fixed_fields(u32 r[], struct pie_rule *pr)
-// {
-// 	pr->stacking_port = r[6] & BIT(31);
-// 	pr->spn = (r[6] >> 24) & 0x7f;
-// 	pr->mgnt_vlan = r[6] & BIT(23);
-// 	if (pr->phase == PHASE_IACL)
-// 		pr->dmac_hit_sw = r[6] & BIT(22);
-// 	else
-// 		pr->content_too_deep = r[6] & BIT(22);
-// 	pr->not_first_frag = r[6]  & BIT(21);
-// 	pr->frame_type_l4 = (r[6] >> 18) & 7;
-// 	pr->frame_type = (r[6] >> 16) & 3;
-// 	pr->otag_fmt = (r[6] >> 15) & 1;
-// 	pr->itag_fmt = (r[6] >> 14) & 1;
-// 	pr->otag_exist = (r[6] >> 13) & 1;
-// 	pr->itag_exist = (r[6] >> 12) & 1;
-// 	pr->frame_type_l2 = (r[6] >> 10) & 3;
-// 	pr->igr_normal_port = (r[6] >> 9) & 1;
-// 	pr->tid = (r[6] >> 8) & 1;
-
-// 	pr->stacking_port_m = r[12] & BIT(7);
-// 	pr->spn_m = r[12]  & 0x7f;
-// 	pr->mgnt_vlan_m = r[13] & BIT(31);
-// 	if (pr->phase == PHASE_IACL)
-// 		pr->dmac_hit_sw_m = r[13] & BIT(30);
-// 	else
-// 		pr->content_too_deep_m = r[13] & BIT(30);
-// 	pr->not_first_frag_m = r[13] & BIT(29);
-// 	pr->frame_type_l4_m = (r[13] >> 26) & 7;
-// 	pr->frame_type_m = (r[13] >> 24) & 3;
-// 	pr->otag_fmt_m = r[13] & BIT(23);
-// 	pr->itag_fmt_m = r[13] & BIT(22);
-// 	pr->otag_exist_m = r[13] & BIT(21);
-// 	pr->itag_exist_m = r[13] & BIT (20);
-// 	pr->frame_type_l2_m = (r[13] >> 18) & 3;
-// 	pr->igr_normal_port_m = r[13] & BIT(17);
-// 	pr->tid_m = (r[13] >> 16) & 1;
-
-// 	pr->valid = r[13] & BIT(15);
-// 	pr->cond_not = r[13] & BIT(14);
-// 	pr->cond_and1 = r[13] & BIT(13);
-// 	pr->cond_and2 = r[13] & BIT(12);
-// }
 
 static void otto_pie_930x_write_fixed_fields(u32 r[],  struct pie_rule *pr)
 {
@@ -2943,47 +2908,6 @@ static void otto_pie_931x_write_templated(u32 r[], struct pie_rule *pr, enum rtl
 	}
 }
 
-// Currently unused
-// static void otto_pie_931x_read_fixed_fields(u32 r[], struct pie_rule *pr)
-// {
-// 	pr->mgnt_vlan = r[7] & BIT(31);
-// 	if (pr->phase == PHASE_IACL)
-// 		pr->dmac_hit_sw = r[7] & BIT(30);
-// 	else  /* TODO: EACL/VACL phase handling */
-// 		pr->content_too_deep = r[7] & BIT(30);
-// 	pr->not_first_frag = r[7]  & BIT(29);
-// 	pr->frame_type_l4 = (r[7] >> 26) & 7;
-// 	pr->frame_type = (r[7] >> 24) & 3;
-// 	pr->otag_fmt = (r[7] >> 23) & 1;
-// 	pr->itag_fmt = (r[7] >> 22) & 1;
-// 	pr->otag_exist = (r[7] >> 21) & 1;
-// 	pr->itag_exist = (r[7] >> 20) & 1;
-// 	pr->frame_type_l2 = (r[7] >> 18) & 3;
-// 	pr->igr_normal_port = (r[7] >> 17) & 1;
-// 	pr->tid = (r[7] >> 16) & 1;
-
-// 	pr->mgnt_vlan_m = r[14] & BIT(15);
-// 	if (pr->phase == PHASE_IACL)
-// 		pr->dmac_hit_sw_m = r[14] & BIT(14);
-// 	else
-// 		pr->content_too_deep_m = r[14] & BIT(14);
-// 	pr->not_first_frag_m = r[14] & BIT(13);
-// 	pr->frame_type_l4_m = (r[14] >> 10) & 7;
-// 	pr->frame_type_m = (r[14] >> 8) & 3;
-// 	pr->otag_fmt_m = r[14] & BIT(7);
-// 	pr->itag_fmt_m = r[14] & BIT(6);
-// 	pr->otag_exist_m = r[14] & BIT(5);
-// 	pr->itag_exist_m = r[14] & BIT (4);
-// 	pr->frame_type_l2_m = (r[14] >> 2) & 3;
-// 	pr->igr_normal_port_m = r[14] & BIT(1);
-// 	pr->tid_m = r[14] & 1;
-
-// 	pr->valid = r[15] & BIT(31);
-// 	pr->cond_not = r[15] & BIT(30);
-// 	pr->cond_and1 = r[15] & BIT(29);
-// 	pr->cond_and2 = r[15] & BIT(28);
-// }
-
 static void otto_pie_931x_write_fixed_fields(u32 r[],  struct pie_rule *pr)
 {
 	r[7] |= pr->mgnt_vlan ? BIT(31) : 0;
@@ -3048,7 +2972,6 @@ static void otto_pie_931x_write_action(u32 r[],  struct pie_rule *pr)
 	r[15] |= pr->log_sel ? BIT(26) : 0;
 
 	r[16] |= ((u32)(pr->fwd_data & 0xfff)) << 9;
-/*	r[15] |= pr->log_octets ? BIT(31) : 0; */
 	r[15] |= (u32)(pr->meter_data) >> 2;
 	r[16] |= (((u32)(pr->meter_data) >> 7) & 0x3) << 29;
 

@@ -147,13 +147,15 @@ static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 	priv->ports[priv->r->cpu_port].enable = true;
 
 	/* Configure ports so they are disabled by default, but once enabled
-	 * they will work in isolated mode (only traffic between port and CPU).
+	 * they will work in isolated mode (only traffic between port and CPU)
+	 * and without address learning.
 	 */
 	for (int i = 0; i < priv->r->cpu_port; i++) {
 		if (priv->ports[i].phy || priv->ports[i].has_pcs) {
 			priv->ports[i].pm = BIT_ULL(priv->r->cpu_port);
 			priv->r->traffic_set(priv, i, BIT_ULL(i));
 			otto_l2_port_sync_uc_lm(priv, i);
+			otto_dsa_port_set_salrn(priv, i, false);
 		}
 	}
 	priv->r->traffic_set(priv, priv->r->cpu_port, BIT_ULL(priv->r->cpu_port));
@@ -212,13 +214,15 @@ static int otto_dsa_93xx_setup(struct dsa_switch *ds)
 	priv->ports[priv->r->cpu_port].enable = true;
 
 	/* Configure ports so they are disabled by default, but once enabled
-	 * they will work in isolated mode (only traffic between port and CPU).
+	 * they will work in isolated mode (only traffic between port and CPU)
+	 * and without address learning.
 	 */
 	for (int i = 0; i < priv->r->cpu_port; i++) {
 		if (priv->ports[i].phy || priv->ports[i].has_pcs) {
 			priv->ports[i].pm = BIT_ULL(priv->r->cpu_port);
 			priv->r->traffic_set(priv, i, BIT_ULL(i));
 			otto_l2_port_sync_uc_lm(priv, i);
+			otto_dsa_port_set_salrn(priv, i, false);
 		}
 	}
 	priv->r->traffic_set(priv, priv->r->cpu_port, BIT_ULL(priv->r->cpu_port));
@@ -370,7 +374,11 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 		priv->ports[port].qinq = true;
 	}
 
+	if (!br_vlan_enabled(bridge.dev))
+		otto_fdb_vlan_macs_drop(priv, 0);
+
 	priv->ports[port].bridged = true;
+	otto_fdb_port_nexthops_unpin(priv, port);
 	otto_vlan_port_untagged_set(priv, port);
 
 	otto_dsa_update_port_member(priv, port, bridge.dev, true);
@@ -404,6 +412,7 @@ static void otto_dsa_port_bridge_leave(struct dsa_switch *ds, int port, struct d
 	}
 
 	priv->ports[port].bridged = false;
+	otto_l3_port_changed(priv, port);
 	otto_vlan_port_untagged_set(priv, port);
 
 	if (priv->r->set_static_move_action)
@@ -415,6 +424,7 @@ static void otto_dsa_port_bridge_leave(struct dsa_switch *ds, int port, struct d
 	otto_stp_port_non_cist_states_set(priv, port, BR_STATE_FORWARDING);
 
 	mutex_unlock(&priv->reg_mutex);
+	otto_fdb_vlan_macs_changed(priv);
 }
 
 static int otto_dsa_port_vlan_protocol(struct dsa_switch *ds, int port, u16 proto,
@@ -434,11 +444,11 @@ int otto_dsa_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 {
 	int err;
 
-	if (!priv->r->fast_age)
+	if (!priv->r->l2_fast_age)
 		return -EOPNOTSUPP;
 
 	scoped_guard(mutex, &priv->reg_mutex)
-		err = priv->r->fast_age(priv, port, vid);
+		err = priv->r->l2_fast_age(priv, port, vid);
 
 	otto_l3_fast_aged(priv);
 
@@ -459,11 +469,11 @@ static int otto_dsa_port_pre_bridge_flags(struct dsa_switch *ds, int port,
 
 	pr_debug("%s: %d %lX\n", __func__, port, flags.val);
 
-	if (priv->r->enable_flood)
+	if (priv->r->l2_enable_flood)
 		features |= BR_FLOOD;
-	if (priv->r->enable_mcast_flood)
+	if (priv->r->l2_enable_mcast_flood)
 		features |= BR_MCAST_FLOOD;
-	if (priv->r->enable_bcast_flood)
+	if (priv->r->l2_enable_bcast_flood)
 		features |= BR_BCAST_FLOOD;
 	if (flags.mask & ~(features))
 		return -EINVAL;
@@ -515,8 +525,8 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 		otto_dsa_port_set_salrn(priv, port, !!(cached_flags & BR_LEARNING));
 	}
 
-	if (priv->r->enable_flood)
-		priv->r->enable_flood(priv, port, !!(cached_flags & BR_FLOOD));
+	if (priv->r->l2_enable_flood)
+		priv->r->l2_enable_flood(priv, port, !!(cached_flags & BR_FLOOD));
 
 	/* Trap frames with an unknown source address on a locked port to the
 	 * CPU, so that an authenticator can inspect them and add an FDB entry.
@@ -526,11 +536,11 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 
 	priv->r->l2_enable_learning(priv, port, !!(cached_flags & BR_LEARNING));
 
-	if (priv->r->enable_mcast_flood)
-		priv->r->enable_mcast_flood(priv, port, !!(cached_flags & BR_MCAST_FLOOD));
+	if (priv->r->l2_enable_mcast_flood)
+		priv->r->l2_enable_mcast_flood(priv, port, !!(cached_flags & BR_MCAST_FLOOD));
 
-	if (priv->r->enable_bcast_flood)
-		priv->r->enable_bcast_flood(priv, port, !!(cached_flags & BR_BCAST_FLOOD));
+	if (priv->r->l2_enable_bcast_flood)
+		priv->r->l2_enable_bcast_flood(priv, port, !!(cached_flags & BR_BCAST_FLOOD));
 
 	if (flags.mask & BR_ISOLATED) {
 		struct net_device *bridge_dev = dsa_port_bridge_dev_get(dp);
@@ -1033,9 +1043,13 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 	for (int i = 0; i < 4; i++)
 		priv->mirror_group_ports[i] = -1;
 
-	err = otto_l3_probe(dev, priv);
+	err = otto_fdb_vlan_macs_start(priv);
 	if (err)
 		goto err_register_l3;
+
+	err = otto_l3_probe(dev, priv);
+	if (err)
+		goto err_vlan_macs;
 
 	/* TODO: put this into l2_setup() */
 	if (priv->r->spcl_trap_eapol_ctrl) {
@@ -1050,10 +1064,6 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 
 		/* TRAP 802.1X frames (EAPOL) to the CPU-Port, bypass STP and VLANs */
 		regmap_write(priv->map, priv->r->spcl_trap_eapol_ctrl, 7);
-
-		rtl838x_dbgfs_init(priv);
-	} else {
-		rtl930x_dbgfs_init(priv);
 	}
 
 	otto_fdb_dbgfs_init(priv);
@@ -1065,6 +1075,8 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 
 	return 0;
 
+err_vlan_macs:
+	otto_fdb_vlan_macs_stop(priv);
 err_register_l3:
 	otto_dsa_switch_irq_disable(priv);
 	if (priv->link_state_irq_requested)
@@ -1095,6 +1107,7 @@ static void otto_dsa_sw_remove(struct platform_device *pdev)
 	 * work items to avoid them still accessing the DSA structures
 	 * when they are getting shut down.
 	 */
+	otto_fdb_vlan_macs_stop(priv);
 	otto_l3_remove(priv);
 	cancel_delayed_work_sync(&priv->counters_work);
 

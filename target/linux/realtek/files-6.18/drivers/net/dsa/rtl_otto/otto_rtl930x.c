@@ -15,6 +15,7 @@
 #include "otto_mac.h"
 #include "otto_dsa.h"
 #include "otto_stats.h"
+#include "otto_storm.h"
 #include "otto_tc.h"
 #include "otto_vlan.h"
 #include "otto_stp.h"
@@ -22,6 +23,8 @@
 #define RTL930X_VLAN_PORT_AFT			(0x8260)
 
 #define RTL930X_PRI_SEL_PORT_PRI(p)		(0x9AE8 + (((p) / 10) * 4))
+
+#define RTL930X_SFLOW_CTRL			(0xBEA0)
 
 #define RTL930X_TRK_HASH_CTRL			(0x9F80)
 #define RTL930X_TRK_CTRL			(0x9F88)
@@ -431,10 +434,10 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.vlan_profile_dump = otto_vlan_930x_profile_dump,
 	.vlan_profile_setup = otto_vlan_930x_profile_setup,
 	.vlan_port_aft = RTL930X_VLAN_PORT_AFT,
+	.vlan_port_igr_fltr = RTL930X_VLAN_PORT_IGR_FLTR,
 	.vlan_fwd_on_inner = otto_vlan_930x_port_forward_on_inner,
 	.vlan_qinq_setup = otto_vlan_930x_qinq_setup,
 	.vlan_port_qinq_set = otto_vlan_930x_port_qinq_set,
-	.vlan_set_igr_filter = otto_vlan_930x_set_igr_filter,
 	.vlan_set_egr_filter = otto_vlan_930x_set_egr_filter,
 	.stp_get = otto_stp_930x_get,
 	.stp_set = otto_stp_930x_set,
@@ -457,19 +460,14 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 			    MAC_1000FD | MAC_2500FD | MAC_5000FD | MAC_10000FD,
 	.mac_max_len_reg = otto_mac_930x_max_len_reg,
 	.max_frame = RTL930X_MAX_FRAME,
+	.mirror_get_config = otto_mirror_930x_get_config,
 	.l2_port_new_salrn = otto_l2_930x_port_new_salrn,
-	.get_mirror_config = otto_mirror_930x_get_config,
 	.port_rate_police_add = otto_tc_930x_port_rate_police_add,
 	.port_rate_police_del = otto_tc_930x_port_rate_police_del,
 	.print_matrix = rtldsa_930x_print_matrix,
-	.read_l2_entry_using_hash = otto_l2_930x_read_entry_using_hash,
-	.write_l2_entry_using_hash = otto_l2_930x_write_entry_using_hash,
-	.read_cam = otto_l2_930x_read_cam,
-	.write_cam = otto_l2_930x_write_cam,
 	.vlan_port_keep_tag_set = otto_vlan_930x_port_keep_tag_set,
 	.vlan_port_pvidmode_set = otto_vlan_930x_port_pvid_mode_set,
 	.vlan_port_pvid_set = otto_vlan_930x_port_pvid_set,
-	.fast_age = otto_l2_930x_fast_age,
 	.trk_mbr_ctr = otto_lag_930x_trk_mbr_ctr,
 	.rma_bpdu_fld_pmask = RTL930X_RMA_BPDU_FLD_PMSK,
 	.mac_set_eee = otto_mac_930x_set_eee,
@@ -483,19 +481,30 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.packet_cntr_read = otto_stats_930x_packet_cntr_read,
 	.packet_cntr_clear = otto_stats_930x_packet_cntr_clear,
 	.led_init = rtl930x_led_init,
+	.l2_enable_bcast_flood = otto_l2_930x_enable_bcast_flood,
+	.l2_enable_flood = otto_l2_930x_enable_flood,
 	.l2_enable_learning = otto_l2_930x_enable_learning,
+	.l2_fast_age = otto_l2_930x_fast_age,
+	.l2_read_cam = otto_l2_930x_read_cam,
+	.l2_read_entry_using_hash = otto_l2_930x_read_entry_using_hash,
 	.l2_read_mcast_pmask = otto_l2_930x_read_mcast_pmask,
 	.l2_set_port_new_sa_trap = otto_l2_930x_set_port_new_sa_trap,
 	.l2_set_uc_lm_act = otto_l2_930x_set_uc_lm_act,
+	.l2_write_cam = otto_l2_930x_write_cam,
+	.l2_write_entry_using_hash = otto_l2_930x_write_entry_using_hash,
 	.l2_write_mcast_pmask = otto_l2_930x_write_mcast_pmask,
-	.enable_flood = otto_l2_930x_enable_flood,
-	.enable_bcast_flood = otto_l2_930x_enable_bcast_flood,
 	.set_receive_management_action = rtldsa_930x_set_receive_management_action,
 	.qos_queue_sched_set = otto_qos_930x_queue_sched_set,
 	.qos_red_set = otto_qos_930x_red_set,
 	.qos_queue_drops_update = otto_qos_930x_queue_drops_update,
 	.tc_egress_shaper_set = otto_tc_930x_egress_shaper_set,
 	.tc_max_burst = U16_MAX - RTL930X_MAX_FRAME,
+	.sflow_ctrl = RTL930X_SFLOW_CTRL,
+	.storm_init = otto_storm_930x_init,
+	.storm_bcast_set = otto_storm_930x_bcast_set,
+	.storm_milli_pkts = 1014,
+	.storm_max_rate = GENMASK(23, 0),
+	.storm_max_burst = U16_MAX,
 	.qos_init = otto_qos_930x_init,
 	.pri_sel_port_pri = RTL930X_PRI_SEL_PORT_PRI(0),
 	.pri_sel_remap_dscp = RTL930X_REMAP_DSCP(0),

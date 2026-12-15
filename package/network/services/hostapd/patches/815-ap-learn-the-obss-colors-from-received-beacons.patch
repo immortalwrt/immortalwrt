@@ -21,7 +21,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -6040,9 +6040,10 @@ void hostapd_switch_color_timeout_handle
+@@ -6037,9 +6037,10 @@ void hostapd_switch_color_timeout_handle
  
  
  /* The colours of the OBSSs around the radio, which the kernel's BSS colour
@@ -35,7 +35,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
   * - the kernel repeats an event every 500 ms while it hears the colliding
   *   OBSS, and hostapd judges a collision persistent within
   *   DOT11BSS_COLOR_COLLISION_AP_PERIOD + 10 s;
-@@ -6146,6 +6147,30 @@ void hostapd_bss_colors_collision_event(
+@@ -6143,6 +6144,30 @@ void hostapd_bss_colors_collision_event(
  				      BSS_COLOR_EVENT_AGE);
  }
  
@@ -78,7 +78,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_cleanup_cca_params(struct hostapd_data *hapd);
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -9798,6 +9798,28 @@ static void handle_deauth(struct hostapd
+@@ -9799,6 +9799,28 @@ static void handle_deauth(struct hostapd
  }
  
  
@@ -107,7 +107,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void handle_beacon(struct hostapd_data *hapd,
  			  const struct ieee80211_mgmt *mgmt, size_t len,
  			  struct hostapd_frame_info *fi)
-@@ -9819,6 +9841,10 @@ static void handle_beacon(struct hostapd
+@@ -9820,6 +9842,10 @@ static void handle_beacon(struct hostapd
  					     sizeof(mgmt->u.beacon)), &elems,
  				      0);
  

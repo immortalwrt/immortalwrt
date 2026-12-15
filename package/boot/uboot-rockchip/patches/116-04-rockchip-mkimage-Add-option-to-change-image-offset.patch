@@ -35,7 +35,7 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
  };
  
  static struct spl_info spl_infos[] = {
-@@ -200,14 +201,19 @@ static struct spl_info *rkcommon_get_spl
+@@ -201,14 +202,19 @@ static struct spl_info *rkcommon_get_spl
  	return NULL;
  }
  
@@ -61,7 +61,7 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
  
  	/*
  	 * Pad to a 2KB alignment, as required for init/boot size by the ROM
-@@ -216,6 +222,27 @@ static int rkcommon_get_aligned_size(str
+@@ -217,6 +223,27 @@ static int rkcommon_get_aligned_size(str
  	return ROUND(size, RK_SIZE_ALIGN);
  }
  
@@ -89,7 +89,7 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
  int rkcommon_check_params(struct image_tool_params *params)
  {
  	int i, size;
-@@ -238,14 +265,14 @@ int rkcommon_check_params(struct image_t
+@@ -239,14 +266,14 @@ int rkcommon_check_params(struct image_t
  		spl_params.boot_file += 1;
  	}
  
@@ -106,7 +106,7 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
  		if (size < 0)
  			return EXIT_FAILURE;
  		spl_params.boot_size = size;
-@@ -302,13 +329,6 @@ bool rkcommon_need_rc4_spl(struct image_
+@@ -303,13 +330,6 @@ bool rkcommon_need_rc4_spl(struct image_
  	return info->spl_rc4;
  }
  
@@ -120,7 +120,7 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
  static void do_sha256_hash(uint8_t *buf, uint32_t size, uint8_t *out)
  {
  	sha256_context ctx;
-@@ -321,12 +341,13 @@ static void do_sha256_hash(uint8_t *buf,
+@@ -322,12 +342,13 @@ static void do_sha256_hash(uint8_t *buf,
  static void rkcommon_set_header0(void *buf, struct image_tool_params *params)
  {
  	struct header0_info *hdr = buf;
@@ -137,7 +137,7 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
  	hdr->init_size   = cpu_to_le16(spl_params.init_size / RK_BLK_SIZE);
  
  	/*
-@@ -354,10 +375,10 @@ static void rkcommon_set_header0_v2(void
+@@ -355,10 +376,10 @@ static void rkcommon_set_header0_v2(void
  	uint8_t *image_ptr = NULL;
  	int i;
  
@@ -150,7 +150,7 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
  	image_size_array[0] = spl_params.init_size;
  	image_size_array[1] = spl_params.boot_size;
  
-@@ -383,11 +404,12 @@ static void rkcommon_set_header0_v2(void
+@@ -384,11 +405,12 @@ static void rkcommon_set_header0_v2(void
  void rkcommon_set_header(void *buf,  struct stat *sbuf,  int ifd,
  			 struct image_tool_params *params)
  {
@@ -165,7 +165,7 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
  		rkcommon_set_header0(buf, params);
  
  		/* Set up the SPL name (i.e. copy spl_hdr over) */
-@@ -395,12 +417,12 @@ void rkcommon_set_header(void *buf,  str
+@@ -396,12 +418,12 @@ void rkcommon_set_header(void *buf,  str
  			memcpy(&hdr->magic, rkcommon_get_spl_hdr(params), RK_SPL_HDR_SIZE);
  
  		if (rkcommon_need_rc4_spl(params))
@@ -180,7 +180,7 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
  							spl_params.init_size,
  							spl_params.boot_size);
  		}
-@@ -625,7 +647,7 @@ int rkcommon_vrec_header(struct image_to
+@@ -626,7 +648,7 @@ int rkcommon_vrec_header(struct image_to
  	 * 4 bytes of these images can safely be overwritten using the
  	 * boot magic.
  	 */
@@ -189,7 +189,7 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
  
  	/* Allocate, clear and install the header */
  	tparams->hdr = malloc(tparams->header_size);
-@@ -643,7 +665,8 @@ int rkcommon_vrec_header(struct image_to
+@@ -644,7 +666,8 @@ int rkcommon_vrec_header(struct image_to
  	params->orig_file_size = tparams->header_size +
  		spl_params.init_size + spl_params.boot_size;
  

@@ -6,6 +6,7 @@
 #include <net/dsa.h>
 
 #include "otto_dsa.h"
+#include "otto_fdb.h"
 #include "otto_vlan.h"
 #include "otto_stp.h"
 
@@ -194,13 +195,6 @@ void otto_vlan_setup(struct otto_dsa_priv *priv)
 }
 
 /* RTL838x VLAN operations */
-void otto_vlan_838x_set_igr_filter(struct otto_dsa_priv *priv, int port, enum igr_filter state)
-{
-	regmap_write_bits(priv->map, RTL838X_VLAN_PORT_IGR_FLTR + (((port >> 4) << 2)),
-			  GENMASK(1, 0) << ((port & 0xf) << 1),
-			  (u32)(state & 0x3) << ((port & 0xf) << 1));
-}
-
 void otto_vlan_838x_set_egr_filter(struct otto_dsa_priv *priv, int port, enum egr_filter state)
 {
 	regmap_write_bits(priv->map, RTL838X_VLAN_PORT_EGR_FLTR + (((port / 29) << 2)),
@@ -362,13 +356,6 @@ otto_vlan_838x_profile_dump(struct otto_dsa_priv *priv, int idx)
 }
 
 /* RTL839x VLAN operations */
-void otto_vlan_839x_set_igr_filter(struct otto_dsa_priv *priv, int port, enum igr_filter state)
-{
-	regmap_write_bits(priv->map, RTL839X_VLAN_PORT_IGR_FLTR + (((port >> 4) << 2)),
-			  GENMASK(1, 0) << ((port & 0xf) << 1),
-			  (u32)(state & 0x3) << ((port & 0xf) << 1));
-}
-
 void otto_vlan_839x_set_egr_filter(struct otto_dsa_priv *priv, int port, enum egr_filter state)
 {
 	regmap_write_bits(priv->map, RTL839X_VLAN_PORT_EGR_FLTR + (((port >> 5) << 2)),
@@ -551,13 +538,6 @@ void otto_vlan_839x_port_qinq_set(struct otto_dsa_priv *priv, int port, bool ena
 }
 
 /* RTL930x VLAN operations */
-void otto_vlan_930x_set_igr_filter(struct otto_dsa_priv *priv, int port, enum igr_filter state)
-{
-	regmap_write_bits(priv->map, RTL930X_VLAN_PORT_IGR_FLTR + (((port >> 4) << 2)),
-			  GENMASK(1, 0) << ((port & 0xf) << 1),
-			  (u32)(state & 0x3) << ((port & 0xf) << 1));
-}
-
 void otto_vlan_930x_set_egr_filter(struct otto_dsa_priv *priv, int port, enum egr_filter state)
 {
 	regmap_write_bits(priv->map, RTL930X_VLAN_PORT_EGR_FLTR + (((port / 29) << 2)),
@@ -780,13 +760,6 @@ void otto_vlan_930x_port_pvid_set(struct otto_dsa_priv *priv, int port, enum pbv
 }
 
 /* RTL931x VLAN operations */
-void otto_vlan_931x_set_igr_filter(struct otto_dsa_priv *priv, int port, enum igr_filter state)
-{
-	regmap_write_bits(priv->map, RTL931X_VLAN_PORT_IGR_FLTR + (((port >> 4) << 2)),
-			  GENMASK(1, 0) << ((port & 0xf) << 1),
-			  (u32)(state & 0x3) << ((port & 0xf) << 1));
-}
-
 void otto_vlan_931x_set_egr_filter(struct otto_dsa_priv *priv, int port, enum egr_filter state)
 {
 	regmap_write_bits(priv->map, RTL931X_VLAN_PORT_EGR_FLTR + (((port >> 5) << 2)),
@@ -964,6 +937,16 @@ void otto_vlan_931x_port_pvid_set(struct otto_dsa_priv *priv, int port, enum pbv
 				  pvid << 14);
 }
 
+static void otto_vlan_set_igr_filter(struct otto_dsa_priv *priv, int port,
+				     enum igr_filter state)
+{
+	u32 reg = priv->r->vlan_port_igr_fltr + (port / 16) * 4;
+	u32 shift = (port % 16) * 2;
+
+	regmap_write_bits(priv->map, reg, GENMASK(1, 0) << shift,
+			  (u32)(state & 0x3) << shift);
+}
+
 int otto_vlan_port_filtering(struct dsa_switch *ds, int port,
 			     bool vlan_filtering,
 			     struct netlink_ext_ack *extack)
@@ -983,17 +966,20 @@ int otto_vlan_port_filtering(struct dsa_switch *ds, int port,
 		 * The Egress filter used 1 bit per state (0: DISABLED, 1: ENABLED)
 		 */
 		if (port != priv->r->cpu_port) {
-			priv->r->vlan_set_igr_filter(priv, port, IGR_DROP);
+			otto_vlan_set_igr_filter(priv, port, IGR_DROP);
 			priv->r->vlan_set_egr_filter(priv, port, EGR_ENABLE);
 		} else {
-			priv->r->vlan_set_igr_filter(priv, port, IGR_TRAP);
+			otto_vlan_set_igr_filter(priv, port, IGR_TRAP);
 			priv->r->vlan_set_egr_filter(priv, port, EGR_DISABLE);
 		}
 
 	} else {
+		if (priv->ports[port].bridged)
+			otto_fdb_vlan_macs_drop(priv, 0);
+
 		/* Disable ingress and egress filtering */
 		if (port != priv->r->cpu_port)
-			priv->r->vlan_set_igr_filter(priv, port, IGR_FORWARD);
+			otto_vlan_set_igr_filter(priv, port, IGR_FORWARD);
 
 		priv->r->vlan_set_egr_filter(priv, port, EGR_DISABLE);
 	}
@@ -1003,8 +989,34 @@ int otto_vlan_port_filtering(struct dsa_switch *ds, int port,
 
 	/* Do we need to do something to the CPU-Port, too? */
 	mutex_unlock(&priv->reg_mutex);
+	otto_fdb_vlan_macs_changed(priv);
 
 	return 0;
+}
+
+/* Unicast lookups use MAC and VID across the whole switch. */
+bool otto_vlan_has_other_bridge(struct dsa_switch *ds, u64 members,
+				const struct net_device *bridge)
+{
+	struct net_device *other;
+	struct dsa_port *dp;
+
+	dsa_switch_for_each_user_port(dp, ds) {
+		other = dsa_port_bridge_dev_get(dp);
+		if (!other || other == bridge)
+			continue;
+
+		/* VLAN-unaware bridges use the ingress VID for FDB lookups
+		 * even when the port is not a member of that VLAN.
+		 */
+		if (!br_vlan_enabled(other))
+			return true;
+
+		if (members & BIT_ULL(dp->index))
+			return true;
+	}
+
+	return false;
 }
 
 int otto_vlan_port_add(struct dsa_switch *ds, int port,
@@ -1052,6 +1064,8 @@ int otto_vlan_port_add(struct dsa_switch *ds, int port,
 			NL_SET_ERR_MSG_MOD(extack, "VLAN is in use by a bridge with another VLAN protocol");
 			return -EBUSY;
 		}
+		if (bridge_dev && otto_vlan_has_other_bridge(ds, info.member_ports, bridge_dev))
+			otto_fdb_vlan_macs_drop(priv, vlan->vid);
 		priv->vlan_proto[vlan->vid] = proto;
 	}
 
@@ -1097,6 +1111,7 @@ int otto_vlan_port_add(struct dsa_switch *ds, int port,
 	pr_debug("Member ports, VLAN %d: %llx\n", vlan->vid, info.member_ports);
 
 	mutex_unlock(&priv->reg_mutex);
+	otto_fdb_vlan_macs_changed(priv);
 
 	return 0;
 }
@@ -1134,8 +1149,11 @@ int otto_vlan_port_del(struct dsa_switch *ds, int port,
 	info.untagged_ports &= (~BIT_ULL(port));
 	info.member_ports &= (~BIT_ULL(port));
 
-	if (!(info.member_ports & ~BIT_ULL(priv->r->cpu_port)))
+	if (!(info.member_ports & ~BIT_ULL(priv->r->cpu_port))) {
 		priv->vlan_proto[vlan->vid] = 0;
+		/* Another bridge may reuse this VID before the next scan. */
+		otto_fdb_vlan_macs_drop(priv, vlan->vid);
+	}
 
 	/* VLANs without members are set back (implicitly) to CIST by DSA */
 	if (!info.member_ports) {
@@ -1153,6 +1171,7 @@ int otto_vlan_port_del(struct dsa_switch *ds, int port,
 	pr_debug("Member ports, VLAN %d: %llx\n", vlan->vid, info.member_ports);
 
 	mutex_unlock(&priv->reg_mutex);
+	otto_fdb_vlan_macs_changed(priv);
 
 	return 0;
 }

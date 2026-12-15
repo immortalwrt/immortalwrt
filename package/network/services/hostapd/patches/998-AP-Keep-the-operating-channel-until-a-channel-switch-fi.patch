@@ -47,9 +47,9 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	switch (width) {
  	case CHAN_WIDTH_80:
  		chwidth = CONF_OPER_CHWIDTH_80MHZ;
-@@ -1439,6 +1445,7 @@ void hostapd_event_ch_switch(struct host
- 				VHT_CAP_SUPP_CHAN_WIDTH_160_80PLUS80MHZ;
- 	}
+@@ -1432,6 +1438,7 @@ void hostapd_event_ch_switch(struct host
+ 	if (hapd->iconf->ieee80211ac)
+ 		hostapd_set_vht_capab_160(hapd->iconf, chwidth);
  
 +event:
  	is_dfs = ieee80211_is_dfs(freq, hapd->iface->hw_features,
@@ -57,7 +57,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/src/ap/hostapd.c
 +++ b/src/ap/hostapd.c
-@@ -7042,6 +7042,14 @@ void hostapd_cleanup_cs_params(struct ho
+@@ -7209,6 +7209,14 @@ void hostapd_cleanup_cs_params(struct ho
  #ifdef CONFIG_IEEE80211BE
  	hostapd_cs_target_time_cancel(hapd);
  #endif /* CONFIG_IEEE80211BE */

@@ -86,6 +86,11 @@ define Trusted-Firmware-A/rk3588
   TPL:=rk35/$(RK3588_TPL)
 endef
 
+define Trusted-Firmware-A/rv1106-tpl
+  BUILD_SUBTARGET:=armv7
+  TPL:=rv11/$(RV1106_TPL)
+endef
+
 TFA_TARGETS:= \
 	rk3308 \
 	rk3308-tpl-rock-pi-s \
@@ -96,7 +101,8 @@ TFA_TARGETS:= \
 	rk3568 \
 	rk3568-tpl-e25 \
 	rk3576 \
-	rk3588
+	rk3588 \
+	rv1106-tpl
 
 ifeq ($(BUILD_VARIANT),rk3308-tpl-rock-pi-s)
   define Download/rk3308-tpl-rock-pi-s

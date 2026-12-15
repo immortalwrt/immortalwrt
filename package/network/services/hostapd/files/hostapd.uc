@@ -113,6 +113,9 @@ start_disabled=1
 const CHWIDTH_FREQ_INFO_WIDTH = { "0": 0, "1": 1, "2": 2, "9": 3 };
 const OP_CLASS_FREQ_INFO_WIDTH = { "128": 1, "129": 2, "133": 1, "134": 2, "137": 3 };
 const OP_CLASS_80P80 = [ "130", "135" ];
+// The width argument of hostapd.freq_info() for the width in MHz of a station
+// link
+const LINK_FREQ_INFO_WIDTH = { "20": 0, "40": 0, "80": 1, "160": 2, "320": 3 };
 
 const radio_op_class_re = /^op_class=([0-9]+)$/;
 const radio_oper_chwidth_re = /^(vht|he|eht)_oper_chwidth=([0-9]+)$/;
@@ -156,11 +159,19 @@ function iface_freq_info(iface, config, params)
 	if (width == null)
 		return null;
 
+	// mac80211 takes no station link chandef that holds a channel disabled on
+	// this wiphy, so an AP channel within it holds none either.
+	let link_width = LINK_FREQ_INFO_WIDTH[params.ch_width];
+	if (link_width != null && link_width < width)
+		width = link_width;
+
 	let sec_offset = params.sec_chan_offset;
 	if (sec_offset != -1 && sec_offset != 1)
 		sec_offset = 0;
 
 	for (let line in config.radio.data) {
+		if (params.ch_width == 20)
+			break;
 		if (!sec_offset && match(line, /^ht_capab=.*HT40/)) {
 			sec_offset = null; // auto-detect
 			break;
@@ -957,9 +968,13 @@ function get_config_bss(name, config, idx)
 function bss_remove(name, bss, config)
 {
 	hostapd.printf(`Remove bss '${config.ifname}' on phy '${name}'`);
-	bss.delete();
+	if (bss.delete() < 0) {
+		hostapd.printf(`Could not remove bss '${config.ifname}' on phy '${name}'`);
+		return false;
+	}
 	if (!config.mld_ap)
 		wdev_remove(config.ifname);
+	return true;
 }
 
 const radio_chan_fields = [
@@ -974,16 +989,62 @@ function radio_line_is_chan(line)
 	return index(radio_chan_fields, split(line, "=", 2)[0]) >= 0;
 }
 
+// The capabilities in vht_capab that wifi-scripts sets at 160 MHz only, with
+// their bits. A channel switch hands them to hostapd, which applies them at the
+// end of the switch.
+const radio_vht_width_capab = {
+	"[SHORT-GI-160]": 0x40,
+	"[VHT160]": 0x4,
+	"[VHT160-80PLUS80]": 0x8,
+};
+
 // The HT40+/- direction in ht_capab is channel-derived and re-applied through
-// the CSA secondary-channel offset, so strip it when comparing the base config;
-// the remaining ht_capab bits are device capabilities that require a restart.
+// the CSA secondary-channel offset, so strip it and the 160 MHz capabilities
+// when comparing the base config; the remaining ht_capab and vht_capab bits are
+// device capabilities that require a restart.
+function radio_line_base(line)
+{
+	let key = split(line, "=", 2)[0];
+
+	if (key == "ht_capab")
+		return replace(replace(line, "[HT40+]", "[HT40]"), "[HT40-]", "[HT40]");
+
+	if (key == "vht_capab")
+		for (let capab in radio_vht_width_capab)
+			line = replace(line, capab, "");
+
+	return line;
+}
+
 function radio_base(radio)
 {
-	return map(filter(radio.data, (line) => !radio_line_is_chan(line)), (line) => {
-		if (substr(line, 0, 9) != "ht_capab=")
-			return line;
-		return replace(replace(line, "[HT40+]", "[HT40]"), "[HT40-]", "[HT40]");
-	});
+	return map(filter(radio.data, (line) => !radio_line_is_chan(line)), radio_line_base);
+}
+
+function radio_lines(radio, key)
+{
+	return filter(radio.data, (line) => split(line, "=", 2)[0] == key);
+}
+
+function radio_vht_capab_160(radio)
+{
+	let bits = 0;
+
+	for (let line in radio_lines(radio, "vht_capab"))
+		for (let capab, bit in radio_vht_width_capab)
+			if (index(line, capab) >= 0)
+				bits |= bit;
+
+	return bits;
+}
+
+// On the same channel at the same width no channel switch applies the 160 MHz capabilities.
+function radio_vht_capab_change(old_radio, new_radio)
+{
+	let lines_equal = (key) => is_equal(radio_lines(old_radio, key), radio_lines(new_radio, key));
+
+	return old_radio.channel == new_radio.channel &&
+	       lines_equal("vht_oper_chwidth") && !lines_equal("vht_capab");
 }
 
 // The Spatial Reuse Parameter Set of the radio. A running AP takes it with SET
@@ -1035,6 +1096,9 @@ function radio_reload_class(old_radio, new_radio)
 	if ((!old_radio.channel_follow) != (!new_radio.channel_follow))
 		return "restart";
 
+	if (radio_vht_capab_change(old_radio, new_radio))
+		return "restart";
+
 	if (radio_sr_change(old_radio, new_radio))
 		return "spatial_reuse";
 
@@ -1072,10 +1136,24 @@ function iface_csa_check(name)
 	if (!config || !iface || !iface.csa_in_progress())
 		return;
 
+	// A switch to a DFS channel ends with the CAC that runs after it
+	let cac = iface.cac();
+	if (cac) {
+		hostapd.data.csa_timer ??= {};
+		hostapd.data.csa_timer[name] = uloop.timer(max(cac.cac_seconds - cac.cac_elapsed, 0) * 1000 + 2000,
+			() => iface_csa_check(name));
+		return;
+	}
+
 	hostapd.printf(`Config channel switch on phy ${name} did not complete, restarting`);
 	let phydev = phy_open(config.phy, config.radio_idx);
 	if (phydev)
 		iface_restart(phydev, config, config);
+}
+
+function iface_follows_station(name, radio)
+{
+	return !!(radio.channel_follow && hostapd.data.apsta_freq[name]);
 }
 
 function iface_channel_switch(name, config)
@@ -1093,23 +1171,18 @@ function iface_channel_switch(name, config)
 	 * without a link have no channel to follow, so let them apply their own
 	 * configuration instead of deferring to a station that never reports one.
 	 */
-	if (radio.channel_follow && hostapd.data.apsta_freq[name])
+	if (iface_follows_station(name, radio))
 		return true;
 
-	/*
-	 * A single iface-level CSA cannot coordinate the links of an MLD AP
-	 * that span multiple radios, and DFS targets need CAC before use.
-	 * Fall back to a full restart for both.
-	 */
-	for (let bss in config.bss)
-		if (bss.mld_ap)
-			return false;
-
-	if (!radio.frequency || iface_channel_is_dfs(radio))
+	if (!radio.frequency)
 		return false;
 
 	let iface = hostapd.interfaces[name];
 	if (!iface || iface.state() != "ENABLED")
+		return false;
+
+	// A DFS target needs a CAC before use, which only some drivers run after a switch
+	if (iface_channel_is_dfs(radio) && !iface.dfs_cac_after_csa())
 		return false;
 
 	let freq_info = iface_freq_info(iface, config, { frequency: radio.frequency });
@@ -1117,6 +1190,7 @@ function iface_channel_switch(name, config)
 		return false;
 
 	freq_info.csa_count = 10;
+	freq_info.vht_capab_160 = radio_vht_capab_160(radio);
 	if (!iface.switch_channel(freq_info))
 		return false;
 
@@ -1316,8 +1390,15 @@ function iface_reload_config(name, phydev, config, old_config)
 			return false;
 		break;
 	case "channel":
-		if (iface_runs_channel(name, config))
+		// Only a channel switch hands hostapd new 160 MHz capabilities.
+		let vht_capab_160_same = radio_vht_capab_160(old_config.radio) == radio_vht_capab_160(config.radio);
+		if (iface_runs_channel(name, config)) {
+			if (!vht_capab_160_same)
+				return false;
 			break;
+		}
+		if (iface_follows_station(name, config.radio) && !vht_capab_160_same)
+			return false;
 		// A BSS reload stops and starts the BSS, which ends its part of the
 		// channel switch in mac80211 while hostapd still holds it in a CSA.
 		if (!bss_same || !iface_channel_switch(name, config))
@@ -1498,7 +1579,8 @@ function iface_reload_config(name, phydev, config, old_config)
 			continue;
 		}
 
-		bss_remove(name, prev_bss, old_config.bss[i]);
+		if (!bss_remove(name, prev_bss, old_config.bss[i]))
+			return false;
 	}
 
 	// Step 4: rename preserved interfaces, use temporary name on duplicates
@@ -1569,7 +1651,8 @@ function iface_reload_config(name, phydev, config, old_config)
 		}
 
 		if (deferred_bss) {
-			bss_remove(name, deferred_bss, deferred_cfg);
+			if (!bss_remove(name, deferred_bss, deferred_cfg))
+				return false;
 			deferred_bss = null;
 		}
 	}
@@ -2532,6 +2615,7 @@ let main_obj = {
 			up: true,
 			frequency: 0,
 			sec_chan_offset: 0,
+			ch_width: 0,
 			csa: true,
 			csa_count: 0,
 			no_link: true,

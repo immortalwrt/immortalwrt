@@ -88,9 +88,9 @@ Signed-off-by: Alexey Charkov <alchark@flipper.net>
 -	{ "rk3576", "RK35", 0x80000 - 0x1000, false, RK_HEADER_V2 },
 +	{ "rk3576", "RK35", 0x80000 - 0x1000, false, RK_HEADER_V2, 8 },
  	{ "rk3588", "RK35", 0x100000 - 0x1000, false, RK_HEADER_V2 },
+ 	{ "rv1106", "110C", 0x40000 - 0x1000, false, RK_HEADER_V2 },
  	{ "rv1108", "RK11", 0x1800, false, RK_HEADER_V1 },
- 	{ "rv1126", "110B", 0x10000 - 0x1000, false, RK_HEADER_V1 },
-@@ -288,6 +288,26 @@ int rkcommon_check_params(struct image_t
+@@ -289,6 +289,26 @@ int rkcommon_check_params(struct image_t
  		return EXIT_FAILURE;
  	}
  

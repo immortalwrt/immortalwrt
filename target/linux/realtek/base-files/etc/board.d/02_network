@@ -231,6 +231,7 @@ realtek_setup_macs()
 	plasmacloud,psx8|\
 	plasmacloud,psx10|\
 	plasmacloud,psx28|\
+	sirivision,sr-s5g3008|\
 	sirivision,sr-st3408f|\
 	sirivision,sr-st3808f|\
 	sirivision,sr-st31212f|\
@@ -250,6 +251,7 @@ realtek_setup_macs()
 	linksys,lgs328c|\
 	linksys,lgs328mpc-v2|\
 	linksys,lgs352c|\
+	linksys,lgs352mpc-v2|\
 	netgear,gs108t-v3|\
 	netgear,gs110tp-v3|\
 	netgear,gs110tpp-v1|\

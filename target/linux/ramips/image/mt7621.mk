@@ -142,7 +142,7 @@ define Build/iodata-mstc-header
 	dd if=/dev/zero of=$@ bs=4 count=1 seek=1 conv=notrunc 2>/dev/null
 	( \
 		header_crc="$$(dd if=$@ bs=64 count=1 2>/dev/null | gzip -c | \
-			tail -c 8 | od -An -N4 -tx4 --endian little | tr -d ' \n')"; \
+			tail -c 8 | od -An -tx4 --endian little | tr -d ' \n' | cut -c1-8)"; \
 		echo -ne "$$(echo $$header_crc | sed 's/../\\x&/g')" | \
 			dd of=$@ bs=4 count=1 seek=1 conv=notrunc iflag=fullblock 2>/dev/null; \
 	)
@@ -172,7 +172,7 @@ define Build/iodata-mstc-header2
 	) > $@.new
 	( \
 		header_crc="$$(head -c116 $@.new | gzip -c | tail -c8 | \
-			od -An -tx4 -N4 --endian little)"; \
+			od -An -tx4 --endian little | tr -d ' \n' | cut -c1-8)"; \
 		printf "$$(echo $$header_crc | sed 's/../\\x&/g')"; \
 	) | dd of=$@.new bs=4 oflag=seek_bytes seek=110 conv=notrunc
 
@@ -185,10 +185,10 @@ define Build/znet-header
 	$(eval hdrlen=$(if $(word 3,$(1)),$(word 3,$(1)),0x30))
 	( \
 		data_size_crc="$$(dd if=$@ 2>/dev/null | gzip -c | \
-			tail -c 8 | od -An -N4 -tx4 --endian big | tr -d ' \n')"; \
+			tail -c 8 | od -An -tx4 --endian big | tr -d ' \n' | cut -c1-8)"; \
 		payload_len="$$(dd if=$@ bs=4 count=1 skip=1 2>/dev/null | od -An -tdI --endian big | tr -d ' \n')"; \
 		payload_size_crc="$$(dd if=$@ ibs=1 count=$$payload_len 2>/dev/null | gzip -c | \
-			tail -c 8 | od -An -N4 -tx4 --endian big | tr -d ' \n')"; \
+			tail -c 8 | od -An -tx4 --endian big | tr -d ' \n' | cut -c1-8)"; \
 		echo -ne "$(magic)" | dd bs=4 count=1 conv=sync iflag=fullblock 2>/dev/null; \
 		echo -ne "$$(printf '%08x' $$(stat -c%s $@) | fold -w2 | xargs -I {} echo \\x{} | tac | tr -d '\n')" | \
 			dd bs=4 count=1 conv=sync iflag=fullblock 2>/dev/null; \
@@ -2942,11 +2942,14 @@ TARGET_DEVICES += telco-electronics_x1
 
 define Device/tenbay_t-mb5eu-v01
   $(Device/dsa-migration)
+  $(Device/uimage-lzma-loader)
   DEVICE_VENDOR := Tenbay
   DEVICE_MODEL := T-MB5EU-V01
+  DEVICE_ALT0_VENDOR := KuWfi
+  DEVICE_ALT0_MODEL := AX1800K
   DEVICE_DTS_CONFIG := config@1
-  DEVICE_PACKAGES += kmod-mt7915-firmware kmod-usb3 -uboot-envtools
-  KERNEL := kernel-bin | lzma | fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
+  DEVICE_PACKAGES += kmod-mt7915-firmware kmod-usb3
+  KERNEL_INITRAMFS := kernel-bin | lzma | fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
   IMAGE_SIZE := 15808k
   SUPPORTED_DEVICES += mt7621-dm2-t-mb5eu-v01-nor
 endef

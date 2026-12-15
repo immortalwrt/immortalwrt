@@ -25,3 +25,5 @@ RK3576_TPL:=rk3576_ddr_lp4_2112MHz_lp5_2736MHz_v1.09.bin
 
 RK3588_ATF:=rk3588_bl31_v1.51.elf
 RK3588_TPL:=rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.19.bin
+
+RV1106_TPL:=rv1106_ddr_924MHz_v1.15.bin
