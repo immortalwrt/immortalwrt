@@ -18,8 +18,10 @@ include $(INCLUDE_DIR)/u-boot.mk
 include $(INCLUDE_DIR)/package.mk
 include ../arm-trusted-firmware-rockchip/atf-version.mk
 
+# RK3328 and RK3399 clear UBOOT_IMAGE to let loaderimage pack uboot.img.
 define U-Boot/Default
   BUILD_TARGET:=rockchip
+  UBOOT_IMAGE:=u-boot-rockchip.bin
   UENV:=default
   HIDDEN:=1
 endef
@@ -48,6 +50,7 @@ endef
 
 define U-Boot/rk3328/Default
   BUILD_SUBTARGET:=armv8
+  UBOOT_IMAGE:=
   DEPENDS:=+PACKAGE_u-boot-$(1):trusted-firmware-a-rk3328
   ATF:=$(RK3328_ATF)
 endef
@@ -120,6 +123,7 @@ endef
 
 define U-Boot/rk3399/Default
   BUILD_SUBTARGET:=armv8
+  UBOOT_IMAGE:=
   DEPENDS:=+PACKAGE_u-boot-$(1):trusted-firmware-a-rk3399
   ATF:=$(RK3399_ATF)
 endef
