@@ -402,7 +402,7 @@ $(call Device/adtran_smartrg)
   DEVICE_DTS_OVERLAY := mt7988a-smartrg-sdg-9000-wan-phy mt7988a-smartrg-sdg-9000-wan-sfp
   DEVICE_DTC_FLAGS := --pad 4096
   DEVICE_DTS_LOADADDR := 0x47f00000
-  DEVICE_PACKAGES += -wpad-basic-mbedtls kmod-backlight-pwm kmod-gpio-pca953x kmod-hwmon-pwmfan \
+  DEVICE_PACKAGES += -wpad-openssl kmod-backlight-pwm kmod-gpio-pca953x kmod-hwmon-pwmfan \
 		     kmod-phy-aquantia kmod-dsa-mxl862xx kmod-input-touchscreen-hynitron-cst816x \
 		     kmod-pse-si3474 kmod-sfp kmod-usb3 input-support video-support \
 		     mipi-dbi-ph240240t004-zar

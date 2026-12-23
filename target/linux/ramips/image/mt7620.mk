@@ -460,7 +460,7 @@ define Device/edimax_cap300
   DEVICE_MODEL := Pro CAP300
   DEVICE_VARIANT := V1.0 A
   IMAGE_SIZE := 12480k
-  DEVICE_PACKAGES := wpad-mbedtls -wpad-basic-mbedtls -swconfig
+  DEVICE_PACKAGES := wpad-openssl -swconfig
 endef
 TARGET_DEVICES += edimax_cap300
 

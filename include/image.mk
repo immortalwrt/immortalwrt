@@ -347,9 +347,15 @@ define Image/Manifest
 			$(BIN_DIR)/$(IMG_PREFIX)$(if $(PROFILE_SANITIZED),-$(PROFILE_SANITIZED)).manifest \
 	)
 ifneq ($(CONFIG_JSON_CYCLONEDX_SBOM),)
+	$(if $(CONFIG_USE_APK), \
+		$(call apk,$(TARGET_DIR_ORIG)) query --no-network --repositories-file /dev/null \
+			--format json --fields name$(comma)license --installed '*' > \
+			$(TMP_DIR)/$(IMG_PREFIX)$(if $(PROFILE_SANITIZED),-$(PROFILE_SANITIZED)).licenses.json \
+	)
 	$(SCRIPT_DIR)/package-metadata.pl imgcyclonedxsbom \
 		$(if $(IB),$(TOPDIR)/.packageinfo, $(TMP_DIR)/.packageinfo) \
-		$(BIN_DIR)/$(IMG_PREFIX)$(if $(PROFILE_SANITIZED),-$(PROFILE_SANITIZED)).manifest > \
+		$(BIN_DIR)/$(IMG_PREFIX)$(if $(PROFILE_SANITIZED),-$(PROFILE_SANITIZED)).manifest \
+		$(if $(CONFIG_USE_APK),$(TMP_DIR)/$(IMG_PREFIX)$(if $(PROFILE_SANITIZED),-$(PROFILE_SANITIZED)).licenses.json) > \
 		$(BIN_DIR)/$(IMG_PREFIX)$(if $(PROFILE_SANITIZED),-$(PROFILE_SANITIZED)).bom.cdx.json
 endif
 endef
@@ -526,6 +532,7 @@ define Device/Init
   DEVICE_DTS_DIR :=
   DEVICE_DTS_LOADADDR :=
   DEVICE_DTS_OVERLAY :=
+  DEVICE_DTS_MULTI :=
   DEVICE_FDT_NUM :=
   DEVICE_DTC_FLAGS :=
   DEVICE_DTCO_FLAGS :=

@@ -2,6 +2,7 @@
 
 #include <asm/mach-rtl-otto/mach-rtl-otto.h>
 #include <linux/bitmap.h>
+#include <linux/bitops.h>
 #include <linux/errno.h>
 #include <linux/etherdevice.h>
 #include <linux/iopoll.h>
@@ -21,6 +22,7 @@
 #define RTL931X_METER_GLB_CTRL			(0x411C)
 
 #define RTL839X_ACL_CTRL			(0x1288)
+#define RTL839X_ACL_CTRL_TMPLTE_IOTAG_SEL	BIT(6)
 
 #define RTL838X_ACL_BLK_LOOKUP_CTRL		(0x6100)
 #define RTL839X_ACL_BLK_LOOKUP_CTRL		(0x1280)
@@ -34,6 +36,11 @@
 #define RTL839X_ACL_BLK_TMPLTE_CTRL(block)	(0x128c + ((block) << 2))
 #define RTL930X_PIE_BLK_TMPLTE_CTRL(block)	(0xa624 + ((block) << 2))
 #define RTL931X_PIE_BLK_TMPLTE_CTRL(block)	(0x4214 + ((block) << 2))
+
+/* User templates 5-7: 12 fields of 6 bits, five to a register */
+#define RTL838X_ACL_TMPLTE_CTRL(t)		(0x6138 + ((t) - 5) * 12)
+#define RTL839X_ACL_TMPLTE_CTRL(t)		(0x4200 + ((t) - 5) * 12)
+#define PIE_USER_TEMPLATE			5
 
 #define RTL838X_ACL_BLK_GROUP_CTRL		(0x615C)
 
@@ -60,7 +67,7 @@ static int otto_pie_find_free_slot(struct otto_dsa_priv *priv, int block)
 
 	lockdep_assert_held(&priv->pie_mutex);
 
-	if (block < 0 || block >= priv->r->n_pie_blocks)
+	if (block < 0 || block >= priv->pie->n_blocks)
 		return -EINVAL;
 
 	first = block * PIE_BLOCK_SIZE;
@@ -72,7 +79,115 @@ static int otto_pie_find_free_slot(struct otto_dsa_priv *priv, int block)
 	return idx;
 }
 
+/* Set up a user template on RTL838x or RTL839x from the IDs of its 12 fields */
+static int otto_pie_user_template_write(struct otto_dsa_priv *priv, u32 reg, const u8 *fields)
+{
+	u32 w[3] = {};
+	int err = 0;
+
+	for (int i = 0; i < N_FIXED_FIELDS; i++)
+		w[i / 5] |= (u32)(fields[i] & 0x3f) << (i % 5 * 6);
+
+	for (int i = 0; i < ARRAY_SIZE(w) && !err; i++)
+		err = regmap_write(priv->map, reg + i * 4, w[i]);
+
+	return err;
+}
+
+int otto_pie_83xx_l3_rule_read(struct otto_dsa_priv *priv, int row, struct pie_rule *pr)
+{
+	if (row < 0 || row >= PIE_L3_RULES)
+		return -EINVAL;
+
+	return priv->pie->rule_read(priv, priv->pie->l3_first + row, pr);
+}
+
+/* L3 keeps its rules in an order of its own, the longest prefix first, so it writes each
+ * one in place, in the entries from l3_first on that the family's init keeps for it.
+ * A rule matches the IPv4 or IPv6 destination; one that is not valid empties its entry.
+ */
+int otto_pie_83xx_l3_rule_write(struct otto_dsa_priv *priv, int row, struct pie_rule *pr)
+{
+	int idx = priv->pie->l3_first + row;
+
+	if (row < 0 || row >= PIE_L3_RULES)
+		return -EINVAL;
+
+	if (!pr->valid) {
+		guard(mutex)(&priv->pie_mutex);
+		return priv->pie->rule_write(priv, idx, pr);
+	}
+
+	return priv->pie->rule_install(priv, pr, idx);
+}
+
+/* The tag gate precedes any temporary traps and L3 routes, so that it comes
+ * before any route rule. Its rules match the source port and the VID of the
+ * tag (template 0), and one that is not valid empties its entry.
+ */
+int otto_pie_83xx_gate_rule_write(struct otto_dsa_priv *priv, int i, struct pie_rule *pr)
+{
+	int idx = priv->pie->l3_first - priv->pie->hold_rules - priv->pie->gate_rules + i;
+
+	if (i < 0 || i >= priv->pie->gate_rules)
+		return -EINVAL;
+
+	if (!pr->valid) {
+		guard(mutex)(&priv->pie_mutex);
+		return priv->pie->rule_write(priv, idx, pr);
+	}
+
+	return priv->pie->rule_install(priv, pr, idx);
+}
+
+static int otto_pie_83xx_lookup_update(struct otto_dsa_priv *priv, u32 reg, u32 mask, u32 want)
+{
+	u32 val;
+	int err;
+
+	err = regmap_update_bits(priv->map, reg, mask, want);
+	if (err)
+		return err;
+
+	err = regmap_read(priv->map, reg, &val);
+	if (err)
+		return err;
+
+	return (val & mask) == want ? 0 : -EIO;
+}
+
+/* Called under lookup_lock from the atomic FIB notifier. A single MMIO
+ * update selects the preinstalled IPv4 and IPv6 traps. Reassert the
+ * prefix enables too, in case an earlier error forced a CPU fallback.
+ */
+static int otto_pie_83xx_l3_lookup(struct otto_dsa_priv *priv, u8 families, u32 reg,
+				   unsigned int first)
+{
+	u32 routes = GENMASK(PIE_L3_RULES / PIE_BLOCK_SIZE - 1, 0) << (first + 2);
+	u32 mask = routes | (3U << first);
+	u32 want = routes | ((families & 3U) << first);
+	int err, fallback;
+
+	err = otto_pie_83xx_lookup_update(priv, reg, mask, want);
+	if (!err)
+		return 0;
+
+	/* Do not let a shorter prefix win if a hold could not be confirmed. */
+	fallback = otto_pie_83xx_lookup_update(priv, reg, routes, 0);
+	if (fallback)
+		dev_err_ratelimited(priv->dev, "PIE routing block shutdown unconfirmed: %d\n",
+				    fallback);
+
+	/* Even a verified fallback needs a retry of the requested mask. */
+	return err;
+}
+
 /* RTL838X */
+
+/* Ingress tc uses 0..3, the tag gate 4..5 and the temporary traps 6..7. */
+#define RTL838X_GATE_FIRST	4
+#define RTL838X_HOLD_FIRST	(RTL838X_GATE_FIRST + 2)
+#define RTL838X_PREFIX_FIRST	(RTL838X_HOLD_FIRST + 2)
 
 /* see_dal_maple_acl_log2PhyTmplteField and src/app/diag_v2/src/diag_acl.c */
 /* Definition of the RTL838X-specific template field IDs as used in the PIE */
@@ -129,11 +244,11 @@ enum rtl838x_template_field_id {
  * be copied from the Ethernet Frame header into the 12 User-definable fields of the Packet
  * Inspection Engine's buffer. The following defines the field contents for each of the fixed
  * templates. Additionally, 3 user-definable templates can be set up via the definitions
- * in RTL838X_ACL_TMPLTE_CTRL control registers.
+ * in RTL838X_ACL_TMPLTE_CTRL control registers; otto_pie_838x_init() sets up template 5.
  * TODO: See all src/app/diag_v2/src/diag_pie.c
  */
-#define RTL838X_N_FIXED_TEMPLATES 5
-static enum rtl838x_template_field_id rtl838x_fixed_templates[RTL838X_N_FIXED_TEMPLATES][N_FIXED_FIELDS] = {
+#define RTL838X_N_TEMPLATES 6
+static enum rtl838x_template_field_id rtl838x_templates[RTL838X_N_TEMPLATES][N_FIXED_FIELDS] = {
 	{
 	  RTL838X_TEMPLATE_FIELD_SPM0, RTL838X_TEMPLATE_FIELD_SPM1, RTL838X_TEMPLATE_FIELD_OTAG,
 	  RTL838X_TEMPLATE_FIELD_SMAC0, RTL838X_TEMPLATE_FIELD_SMAC1, RTL838X_TEMPLATE_FIELD_SMAC2,
@@ -159,19 +274,27 @@ static enum rtl838x_template_field_id rtl838x_fixed_templates[RTL838X_N_FIXED_TE
 	  RTL838X_TEMPLATE_FIELD_SIP3, RTL838X_TEMPLATE_FIELD_SIP4, RTL838X_TEMPLATE_FIELD_SIP5,
 	  RTL838X_TEMPLATE_FIELD_SIP6, RTL838X_TEMPLATE_FIELD_SIP7, RTL838X_TEMPLATE_FIELD_ITAG,
 	  RTL838X_TEMPLATE_FIELD_RANGE_CHK, RTL838X_TEMPLATE_FIELD_SPM0, RTL838X_TEMPLATE_FIELD_SPM1
+	}, {
+	  /* User template 5: template 3 with the source port mask in place of the L4 ports.
+	   * Every field sits where the hardware allows it (SDK dal_maple_acl.c).
+	   */
+	  RTL838X_TEMPLATE_FIELD_DIP0, RTL838X_TEMPLATE_FIELD_DIP1, RTL838X_TEMPLATE_FIELD_DIP2,
+	  RTL838X_TEMPLATE_FIELD_DIP3, RTL838X_TEMPLATE_FIELD_DIP4, RTL838X_TEMPLATE_FIELD_DIP5,
+	  RTL838X_TEMPLATE_FIELD_DIP6, RTL838X_TEMPLATE_FIELD_DIP7, RTL838X_TEMPLATE_FIELD_SPM0,
+	  RTL838X_TEMPLATE_FIELD_SPM1, RTL838X_TEMPLATE_FIELD_ICMP_IGMP,
+	  RTL838X_TEMPLATE_FIELD_IP_TOS_PROTO
 	},
 };
 
+int otto_pie_838x_l3_lookup(struct otto_dsa_priv *priv, u8 families)
+{
+	return otto_pie_83xx_l3_lookup(priv, families, RTL838X_ACL_BLK_LOOKUP_CTRL,
+				       RTL838X_HOLD_FIRST);
+}
+
 static void otto_pie_838x_lookup_enable(struct otto_dsa_priv *priv, int index)
 {
-	int block = index / PIE_BLOCK_SIZE;
-	u32 block_state;
-
-	regmap_read(priv->map, RTL838X_ACL_BLK_LOOKUP_CTRL, &block_state);
-
-	/* Make sure rule-lookup is enabled in the block */
-	if (!(block_state & BIT(block)))
-		regmap_write(priv->map, RTL838X_ACL_BLK_LOOKUP_CTRL, block_state | BIT(block));
+	regmap_set_bits(priv->map, RTL838X_ACL_BLK_LOOKUP_CTRL, BIT(index / PIE_BLOCK_SIZE));
 }
 
 static int otto_pie_838x_rule_del(struct otto_dsa_priv *priv, int index_from, int index_to)
@@ -190,15 +313,11 @@ static int otto_pie_838x_rule_del(struct otto_dsa_priv *priv, int index_from, in
 	if (err)
 		goto out;
 
-	/* Make sure rule-lookup is disabled in the relevant blocks */
-	for (int block = block_from; block <= block_to; block++) {
-		if (block_state & BIT(block)) {
-			err = regmap_write(priv->map, RTL838X_ACL_BLK_LOOKUP_CTRL,
-					   block_state & (~BIT(block)));
-			if (err)
-				goto out;
-		}
-	}
+	/* Leave other blocks under the control of the atomic notifier. */
+	block_state &= GENMASK(block_to, block_from);
+	err = regmap_clear_bits(priv->map, RTL838X_ACL_BLK_LOOKUP_CTRL, block_state);
+	if (err)
+		goto out;
 
 	/* Write from-to and execute bit into control register */
 	err = regmap_write(priv->map, RTL838X_ACL_CLR_CTRL, v);
@@ -210,16 +329,7 @@ static int otto_pie_838x_rule_del(struct otto_dsa_priv *priv, int index_from, in
 	if (err)
 		goto out;
 
-	/* Re-enable rule lookup */
-	for (int block = block_from; block <= block_to; block++) {
-		if (block_state & BIT(block)) {
-			err = regmap_write(priv->map, RTL838X_ACL_BLK_LOOKUP_CTRL,
-					   block_state | BIT(block));
-			if (err)
-				goto out;
-		}
-	}
-
+	err = regmap_set_bits(priv->map, RTL838X_ACL_BLK_LOOKUP_CTRL, block_state);
 out:
 	if (err) {
 		/* The command may still be pending: do not reuse any affected ID. */
@@ -494,7 +604,6 @@ static void otto_pie_838x_read_templated(u32 r[], struct pie_rule *pr, enum rtl8
 		case RTL838X_TEMPLATE_FIELD_SIP7: {
 			int w = 5 - (field_type - RTL838X_TEMPLATE_FIELD_SIP2);
 
-			pr->is_ipv6 = true;
 			pr->sip6.s6_addr16[w] = htons(data);
 			pr->sip6_m.s6_addr16[w] = htons(data_m);
 			break;
@@ -521,7 +630,6 @@ static void otto_pie_838x_read_templated(u32 r[], struct pie_rule *pr, enum rtl8
 		case RTL838X_TEMPLATE_FIELD_DIP7: {
 			int w = 5 - (field_type - RTL838X_TEMPLATE_FIELD_DIP2);
 
-			pr->is_ipv6 = true;
 			pr->dip6.s6_addr16[w] = htons(data);
 			pr->dip6_m.s6_addr16[w] = htons(data_m);
 			break;
@@ -775,9 +883,15 @@ static int otto_pie_838x_write_action(u32 r[],  struct pie_rule *pr)
 	return 0;
 }
 
-static void otto_pie_838x_read_action(u32 r[],  struct pie_rule *pr)
+static int otto_pie_838x_read_action(u32 r[], struct pie_rule *pr)
 {
 	u16 *aif = (u16 *)&r[17];
+
+	/* Each selector consumes one of the four fields supported by
+	 * otto_pie_838x_write_action(). The drop bits consume none.
+	 */
+	if (hweight32(r[17] & GENMASK(13, 0)) > 4)
+		return -EIO;
 
 	aif--;
 
@@ -787,12 +901,19 @@ static void otto_pie_838x_read_action(u32 r[],  struct pie_rule *pr)
 
 	if (pr->fwd_sel) { /* Forwarding action */
 		pr->fwd_act = *aif >> 13;
-		pr->fwd_data = *aif--;
-		pr->bypass_all = pr->fwd_data & BIT(12);
-		pr->bypass_ibc_sc = pr->fwd_data & BIT(11);
-		pr->bypass_igr_stp = pr->fwd_data & BIT(10);
-		if (pr->bypass_all || pr->bypass_ibc_sc || pr->bypass_igr_stp)
-			pr->bypass_sel = true;
+		/* A route names an L2 entry with all 13 bits, the other actions
+		 * leave bits 12:10 to the bypass flags.
+		 */
+		if (pr->fwd_act == PIE_ACT_ROUTE_UC) {
+			pr->fwd_data = *aif-- & 0x1fff;
+		} else {
+			pr->fwd_data = *aif & 0x3ff;
+			pr->bypass_all = *aif & BIT(12);
+			pr->bypass_ibc_sc = *aif & BIT(11);
+			pr->bypass_igr_stp = *aif-- & BIT(10);
+			if (pr->bypass_all || pr->bypass_ibc_sc || pr->bypass_igr_stp)
+				pr->bypass_sel = true;
+		}
 	}
 	if (pr->ovid_sel) /* Outer VID action */
 		pr->ovid_data = *aif--;
@@ -820,6 +941,8 @@ static void otto_pie_838x_read_action(u32 r[],  struct pie_rule *pr)
 		pr->itpid_data = *aif--;
 	if (pr->shaper_sel) /* Traffic shaper action */
 		pr->shaper_data = *aif--;
+
+	return 0;
 }
 
 static void otto_pie_838x_rule_dump_raw(u32 r[])
@@ -833,7 +956,7 @@ static void otto_pie_838x_rule_dump_raw(u32 r[])
 	pr_debug("Sel    : %08x\n", r[17]);
 }
 
-int otto_pie_838x_rule_read(struct otto_dsa_priv *priv, int idx, struct  pie_rule *pr)
+static int otto_pie_838x_rule_read(struct otto_dsa_priv *priv, int idx, struct  pie_rule *pr)
 {
 	int tbl, err, block = idx / PIE_BLOCK_SIZE;
 	u32 r[18], t_select;
@@ -858,14 +981,14 @@ int otto_pie_838x_rule_read(struct otto_dsa_priv *priv, int idx, struct  pie_rul
 	pr_debug("%s: template_selectors %08x, tid: %d\n", __func__, t_select, pr->tid);
 	otto_pie_838x_rule_dump_raw(r);
 
-	otto_pie_838x_read_templated(r, pr, rtl838x_fixed_templates[(t_select >> (pr->tid * 3)) & 0x7]);
+	otto_pie_838x_read_templated(r, pr, rtl838x_templates[(t_select >> (pr->tid * 3)) & 0x7]);
+	/* Templates 3 and 5 hold IPv4 and IPv6 rules alike */
+	pr->is_ipv6 = pr->frame_type == 3 && pr->frame_type_m == 0x3;
 
-	otto_pie_838x_read_action(r, pr);
-
-	return 0;
+	return otto_pie_838x_read_action(r, pr);
 }
 
-int otto_pie_838x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
+static int otto_pie_838x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
 {
 	int tbl = otto_table_acquire(RTL8380_TBL_IACL);
 	u32 r[18];
@@ -881,15 +1004,15 @@ int otto_pie_838x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rul
 		r[i] = 0;
 
 	if (!pr->valid) {
-		err = -EINVAL;
-		pr_err("Rule invalid\n");
-		goto errout;
+		err = __otto_table_write(tbl, idx, &r);
+		otto_table_release(tbl);
+		return err;
 	}
 
 	otto_pie_838x_write_fixed_fields(r, pr);
 
 	pr_debug("%s: template %d\n", __func__, (t_select >> (pr->tid * 3)) & 0x7);
-	otto_pie_838x_write_templated(r, pr, rtl838x_fixed_templates[(t_select >> (pr->tid * 3)) & 0x7]);
+	otto_pie_838x_write_templated(r, pr, rtl838x_templates[(t_select >> (pr->tid * 3)) & 0x7]);
 
 	err = otto_pie_838x_write_action(r, pr);
 	if (err) {
@@ -897,7 +1020,7 @@ int otto_pie_838x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rul
 		goto errout;
 	}
 
-	__otto_table_write(tbl, idx, &r);
+	err = __otto_table_write(tbl, idx, &r);
 	otto_table_release(tbl);
 
 	return err;
@@ -919,7 +1042,7 @@ static bool otto_pie_838x_templ_has(int t, enum rtl838x_template_field_id field_
 	enum rtl838x_template_field_id ft;
 
 	for (int i = 0; i < N_FIXED_FIELDS; i++) {
-		ft = rtl838x_fixed_templates[t][i];
+		ft = rtl838x_templates[t][i];
 		if (field_type == ft)
 			return true;
 	}
@@ -927,8 +1050,7 @@ static bool otto_pie_838x_templ_has(int t, enum rtl838x_template_field_id field_
 	return false;
 }
 
-static int otto_pie_838x_verify_template(struct otto_dsa_priv *priv,
-					 struct pie_rule *pr, int t, int block)
+static int otto_pie_838x_verify_template(struct pie_rule *pr, int t)
 {
 	if (!pr->is_ipv6 && pr->sip_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_SIP0))
 		return -1;
@@ -966,12 +1088,55 @@ static int otto_pie_838x_verify_template(struct otto_dsa_priv *priv,
 	if (pr->dport_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_L4_DPORT))
 		return -1;
 
+	for (int w = 0; w < 2; w++)
+		if (((pr->spm_m >> (16 * w)) & 0xffff) &&
+		    !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_SPM0 + w))
+			return -1;
+
 	/* TODO: Check more */
 
-	return otto_pie_find_free_slot(priv, block);
+	return 0;
 }
 
-int otto_pie_838x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr)
+/* Writes a rule to entry @idx, which the caller holds in pie_use_bm and keeps
+ * whatever comes of it, so that no other rule takes the entry. A failed write
+ * empties the entry again.
+ */
+static int otto_pie_838x_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, int idx)
+{
+	int block = idx / PIE_BLOCK_SIZE;
+	u32 t_select;
+	int j, t, err;
+
+	regmap_read(priv->map, RTL838X_ACL_BLK_TMPLTE_CTRL(block), &t_select);
+	for (j = 0; j < 3; j++) {
+		t = (t_select >> (j * 3)) & 0x7;
+		if (!otto_pie_838x_verify_template(pr, t))
+			break;
+	}
+	if (j == 3)
+		return -EOPNOTSUPP;
+
+	guard(mutex)(&priv->pie_mutex);
+
+	pr->valid = true;
+	pr->tid = j;
+	pr->tid_m = 0x3;
+	pr->id = idx;
+
+	if (block < RTL838X_HOLD_FIRST)
+		otto_pie_838x_lookup_enable(priv, idx);
+	err = otto_pie_838x_rule_write(priv, idx, pr);
+	if (err) {
+		struct pie_rule none = {};
+
+		otto_pie_838x_rule_write(priv, idx, &none);
+	}
+
+	return err;
+}
+
+static int otto_pie_838x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr)
 {
 	u32 t_select;
 	int idx, block, j;
@@ -980,7 +1145,7 @@ int otto_pie_838x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr)
 
 	mutex_lock(&priv->pie_mutex);
 
-	for (block = 0; block < priv->r->n_pie_blocks; block++) {
+	for (block = 0; block < priv->pie->n_blocks; block++) {
 		for (j = 0; j < 3; j++) {
 			int t;
 
@@ -988,15 +1153,17 @@ int otto_pie_838x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr)
 			t = (t_select >> (j * 3)) & 0x7;
 
 			pr_debug("Testing block %d, template %d, template id %d\n", block, j, t);
-			idx = otto_pie_838x_verify_template(priv, pr, t, block);
-			if (idx >= 0)
-				break;
+			if (!otto_pie_838x_verify_template(pr, t)) {
+				idx = otto_pie_find_free_slot(priv, block);
+				if (idx >= 0)
+					break;
+			}
 		}
 		if (j < 3)
 			break;
 	}
 
-	if (block >= priv->r->n_pie_blocks) {
+	if (block >= priv->pie->n_blocks) {
 		mutex_unlock(&priv->pie_mutex);
 		return -EOPNOTSUPP;
 	}
@@ -1017,7 +1184,7 @@ int otto_pie_838x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr)
 	return 0;
 }
 
-void otto_pie_838x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
+static void otto_pie_838x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
 {
 	int idx = pr->id;
 
@@ -1031,9 +1198,11 @@ void otto_pie_838x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
  * powers it up, enables default matching templates for all blocks
  * and clears all rules possibly installed by u-boot
  */
-void otto_pie_838x_init(struct otto_dsa_priv *priv)
+static int otto_pie_838x_init(struct otto_dsa_priv *priv)
 {
+	u8 fields[N_FIXED_FIELDS];
 	u32 template_selectors;
+	int err;
 
 	mutex_init(&priv->pie_mutex);
 
@@ -1044,34 +1213,78 @@ void otto_pie_838x_init(struct otto_dsa_priv *priv)
 		regmap_write(priv->map, RTL838X_ACL_PORT_LOOKUP_CTRL(i), 1);
 
 	/* Power on all PIE blocks */
-	for (int i = 0; i < priv->r->n_pie_blocks; i++)
+	for (int i = 0; i < priv->pie->n_blocks; i++)
 		regmap_write_bits(priv->map, RTL838X_ACL_BLK_PWR_CTRL, BIT(i), BIT(i));
 
 	/* Include IPG in metering */
 	regmap_write(priv->map, RTL838X_METER_GLB_CTRL, 1);
 
 	/* Delete all present rules */
-	if (otto_pie_838x_rule_del(priv, 0, priv->r->n_pie_blocks * PIE_BLOCK_SIZE - 1))
-		return;
+	err = otto_pie_838x_rule_del(priv, 0, priv->pie->n_blocks * PIE_BLOCK_SIZE - 1);
+	if (err)
+		return err;
 
 	/* Routing bypasses source port filter */
 	regmap_write_bits(priv->map, RTL838X_DMY_REG27, 1, 1);
 
-	/* Enable predefined templates 0, 1 and 2 for even blocks */
-	template_selectors = 0 | (1 << 3) | (2 << 6);
-	for (int i = 0; i < 6; i += 2)
-		regmap_write(priv->map, RTL838X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
+	for (int i = 0; i < N_FIXED_FIELDS; i++)
+		fields[i] = rtl838x_templates[PIE_USER_TEMPLATE][i];
+	err = otto_pie_user_template_write(priv, RTL838X_ACL_TMPLTE_CTRL(PIE_USER_TEMPLATE),
+					   fields);
+	if (err) {
+		dev_err(priv->dev, "PIE user template %d not set up\n", PIE_USER_TEMPLATE);
+		return err;
+	}
 
-	/* Enable predefined templates 0, 3 and 4 (IPv6 support) for odd blocks */
-	template_selectors = 0 | (3 << 3) | (4 << 6);
-	for (int i = 1; i < priv->r->n_pie_blocks; i += 2)
-		regmap_write(priv->map, RTL838X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
+	/* Keep the gate, temporary traps and routes out of the tc allocator. */
+	bitmap_set(priv->pie_use_bm, RTL838X_GATE_FIRST * PIE_BLOCK_SIZE,
+		   (priv->pie->n_blocks - RTL838X_GATE_FIRST) * PIE_BLOCK_SIZE);
+
+	for (int i = 0; i < priv->pie->n_blocks; i++) {
+		if (i >= RTL838X_HOLD_FIRST)
+			template_selectors = PIE_USER_TEMPLATE | (PIE_USER_TEMPLATE << 3) |
+					     (PIE_USER_TEMPLATE << 6);
+		else if (i >= RTL838X_GATE_FIRST)
+			template_selectors = 0;
+		else if (i & 1)
+			template_selectors = (3 << 3) | (4 << 6);
+		else
+			template_selectors = (1 << 3) | (2 << 6);
+
+		err = regmap_write(priv->map, RTL838X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
+		if (err)
+			return err;
+	}
 
 	/* Group each pair of physical blocks together to a logical block */
-	regmap_write(priv->map, RTL838X_ACL_BLK_GROUP_CTRL, 0b10101010101);
+	return regmap_write(priv->map, RTL838X_ACL_BLK_GROUP_CTRL, 0b10101010101);
 }
 
+const struct otto_pie_cfg otto_pie_838x_cfg = {
+	.cls_flower = true,
+	.gate_rules = 2 * PIE_BLOCK_SIZE,	/* a logical block */
+	.hold_rules = 2 * PIE_BLOCK_SIZE,
+	.l3_first = RTL838X_PREFIX_FIRST * PIE_BLOCK_SIZE,
+	.n_blocks = 12,
+
+	.init = otto_pie_838x_init,
+	.rule_add = otto_pie_838x_rule_add,
+	.rule_install = otto_pie_838x_rule_install,
+	.rule_read = otto_pie_838x_rule_read,
+	.rule_rm = otto_pie_838x_rule_rm,
+	.rule_write = otto_pie_838x_rule_write,
+};
+
 /* RTL839X */
+
+/* Blocks 0..3 are for ingress tc, 4 for the tag gate. The two temporary
+ * traps must precede all route rules and have independent lookup bits.
+ * Keep all four prefix blocks and move the ingress/egress boundary by two.
+ * The CPU tag decoder treats the traps as L3, just like the prefix rules.
+ */
+#define RTL839X_HOLD_FIRST	(RTL839X_PIE_L3_FIRST / PIE_BLOCK_SIZE)
+#define RTL839X_PREFIX_FIRST	(RTL839X_HOLD_FIRST + 2)
+#define RTL839X_PIE_CUTLINE	(RTL839X_PREFIX_FIRST + PIE_L3_RULES / PIE_BLOCK_SIZE)
 
 /* Definition of the RTL839X-specific template field IDs as used in the PIE */
 enum rtl839x_template_field_id {
@@ -1139,9 +1352,9 @@ enum rtl839x_template_field_id {
 	RTL839X_TEMPLATE_FIELD_DIP7 = 61,
 };
 
-/* Number of fixed templates predefined in the SoC */
-#define RTL839X_N_FIXED_TEMPLATES 5
-static enum rtl839x_template_field_id rtl839x_fixed_templates[RTL839X_N_FIXED_TEMPLATES][N_FIXED_FIELDS] = {
+/* Templates 0-4 are predefined in the SoC; otto_pie_839x_init() sets up user template 5 */
+#define RTL839X_N_TEMPLATES 6
+static enum rtl839x_template_field_id rtl839x_templates[RTL839X_N_TEMPLATES][N_FIXED_FIELDS] = {
 	{
 	  RTL839X_TEMPLATE_FIELD_SPM0, RTL839X_TEMPLATE_FIELD_SPM1, RTL839X_TEMPLATE_FIELD_ITAG,
 	  RTL839X_TEMPLATE_FIELD_SMAC0, RTL839X_TEMPLATE_FIELD_SMAC1, RTL839X_TEMPLATE_FIELD_SMAC2,
@@ -1167,8 +1380,22 @@ static enum rtl839x_template_field_id rtl839x_fixed_templates[RTL839X_N_FIXED_TE
 	  RTL839X_TEMPLATE_FIELD_SIP3, RTL839X_TEMPLATE_FIELD_SIP4, RTL839X_TEMPLATE_FIELD_SIP5,
 	  RTL839X_TEMPLATE_FIELD_SIP6, RTL839X_TEMPLATE_FIELD_SIP7, RTL839X_TEMPLATE_FIELD_SPM0,
 	  RTL839X_TEMPLATE_FIELD_SPM1, RTL839X_TEMPLATE_FIELD_SPM2, RTL839X_TEMPLATE_FIELD_SPM3
+	}, {
+	  /* User template 5: an IPv4 or IPv6 destination and the source port mask. Every field
+	   * sits where the hardware allows it (SDK dal_cypress_acl.c).
+	   */
+	  RTL839X_TEMPLATE_FIELD_DIP0, RTL839X_TEMPLATE_FIELD_DIP1, RTL839X_TEMPLATE_FIELD_DIP2,
+	  RTL839X_TEMPLATE_FIELD_DIP3, RTL839X_TEMPLATE_FIELD_DIP4, RTL839X_TEMPLATE_FIELD_DIP5,
+	  RTL839X_TEMPLATE_FIELD_DIP6, RTL839X_TEMPLATE_FIELD_DIP7, RTL839X_TEMPLATE_FIELD_SPM0,
+	  RTL839X_TEMPLATE_FIELD_SPM1, RTL839X_TEMPLATE_FIELD_SPM2, RTL839X_TEMPLATE_FIELD_SPM3
 	},
 };
+
+int otto_pie_839x_l3_lookup(struct otto_dsa_priv *priv, u8 families)
+{
+	return otto_pie_83xx_l3_lookup(priv, families, RTL839X_ACL_BLK_LOOKUP_CTRL,
+				       RTL839X_HOLD_FIRST);
+}
 
 static void otto_pie_839x_lookup_enable(struct otto_dsa_priv *priv, int index)
 {
@@ -1474,7 +1701,6 @@ static void otto_pie_839x_read_templated(u32 r[], struct pie_rule *pr, enum rtl8
 		case RTL839X_TEMPLATE_FIELD_SIP7: {
 			int w = 5 - (field_type - RTL839X_TEMPLATE_FIELD_SIP2);
 
-			pr->is_ipv6 = true;
 			pr->sip6.s6_addr16[w] = htons(data);
 			pr->sip6_m.s6_addr16[w] = htons(data_m);
 			break;
@@ -1502,7 +1728,6 @@ static void otto_pie_839x_read_templated(u32 r[], struct pie_rule *pr, enum rtl8
 		case RTL839X_TEMPLATE_FIELD_DIP7: {
 			int w = 5 - (field_type - RTL839X_TEMPLATE_FIELD_DIP2);
 
-			pr->is_ipv6 = true;
 			pr->dip6.s6_addr16[w] = htons(data);
 			pr->dip6_m.s6_addr16[w] = htons(data_m);
 			break;
@@ -1638,7 +1863,7 @@ static void otto_pie_839x_write_action(u32 r[],  struct pie_rule *pr)
 	r[16] |= pr->bypass_ibc_sc ? BIT(7) : 0;
 }
 
-static void otto_pie_839x_read_action(u32 r[],  struct pie_rule *pr)
+static int otto_pie_839x_read_action(u32 r[], struct pie_rule *pr)
 {
 	if (r[13] & BIT(3)) { /* ACT_MASK_FWD set, is it a drop? */
 		if ((r[13] & 0x7) == 1) {
@@ -1667,6 +1892,8 @@ static void otto_pie_839x_read_action(u32 r[],  struct pie_rule *pr)
 	pr->bypass_all = r[16] & BIT(9);
 	pr->bypass_igr_stp = r[16] & BIT(8);
 	pr->bypass_ibc_sc = r[16] & BIT(7);
+
+	return 0;
 }
 
 static void otto_pie_839x_rule_dump_raw(u32 r[])
@@ -1694,21 +1921,20 @@ void otto_pie_839x_rule_dump(struct  pie_rule *pr)
 	pr_debug("TID: %x, %x\n", pr->tid, pr->tid_m);
 }
 
-int otto_pie_839x_rule_read(struct otto_dsa_priv *priv, int idx, struct  pie_rule *pr)
+static int otto_pie_839x_rule_read(struct otto_dsa_priv *priv, int idx, struct  pie_rule *pr)
 {
-	int tbl = otto_table_acquire(RTL8390_TBL_IACL);
-	u32 r[17];
-	int block = idx / PIE_BLOCK_SIZE;
-	u32 t_select;
-	int err;
-
-	regmap_read(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(block), &t_select);
+	int tbl, err, block = idx / PIE_BLOCK_SIZE;
+	u32 r[17], t_select, tmpl;
 
 	memset(pr, 0, sizeof(*pr));
+
+	tbl = otto_table_acquire(RTL8390_TBL_IACL);
 	if (tbl < 0)
 		return tbl;
 
-	err = __otto_table_read(tbl, idx, &r);
+	err = regmap_read(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(block), &t_select);
+	if (!err)
+		err = __otto_table_read(tbl, idx, &r);
 	otto_table_release(tbl);
 	if (err)
 		return err;
@@ -1720,14 +1946,18 @@ int otto_pie_839x_rule_read(struct otto_dsa_priv *priv, int idx, struct  pie_rul
 	pr_debug("%s: template_selectors %08x, tid: %d\n", __func__, t_select, pr->tid);
 	otto_pie_839x_rule_dump_raw(r);
 
-	otto_pie_839x_read_templated(r, pr, rtl839x_fixed_templates[(t_select >> (pr->tid * 3)) & 0x7]);
+	tmpl = (t_select >> (pr->tid * 3)) & 0x7;
+	if (tmpl >= ARRAY_SIZE(rtl839x_templates))
+		return -EIO;
 
-	otto_pie_839x_read_action(r, pr);
+	otto_pie_839x_read_templated(r, pr, rtl839x_templates[tmpl]);
+	/* User template 5 holds IPv4 and IPv6 destinations alike */
+	pr->is_ipv6 = pr->frame_type == 3 && pr->frame_type_m == 0x3;
 
-	return 0;
+	return otto_pie_839x_read_action(r, pr);
 }
 
-int otto_pie_839x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
+static int otto_pie_839x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
 {
 	int tbl = otto_table_acquire(RTL8390_TBL_IACL);
 	u32 r[17];
@@ -1753,7 +1983,7 @@ int otto_pie_839x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rul
 	otto_pie_839x_write_fixed_fields(r, pr);
 
 	pr_debug("%s: template %d\n", __func__, (t_select >> (pr->tid * 3)) & 0x7);
-	otto_pie_839x_write_templated(r, pr, rtl839x_fixed_templates[(t_select >> (pr->tid * 3)) & 0x7]);
+	otto_pie_839x_write_templated(r, pr, rtl839x_templates[(t_select >> (pr->tid * 3)) & 0x7]);
 
 	otto_pie_839x_write_action(r, pr);
 
@@ -1766,7 +1996,7 @@ int otto_pie_839x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rul
 static bool otto_pie_839x_templ_has(int t, enum rtl839x_template_field_id field_type)
 {
 	for (int i = 0; i < N_FIXED_FIELDS; i++) {
-		enum rtl839x_template_field_id ft = rtl839x_fixed_templates[t][i];
+		enum rtl839x_template_field_id ft = rtl839x_templates[t][i];
 
 		if (field_type == ft)
 			return true;
@@ -1775,8 +2005,7 @@ static bool otto_pie_839x_templ_has(int t, enum rtl839x_template_field_id field_
 	return false;
 }
 
-static int otto_pie_839x_verify_template(struct otto_dsa_priv *priv,
-					 struct pie_rule *pr, int t, int block)
+static int otto_pie_839x_verify_template(struct pie_rule *pr, int t)
 {
 	if (!pr->is_ipv6 && pr->sip_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_SIP0))
 		return -1;
@@ -1814,21 +2043,65 @@ static int otto_pie_839x_verify_template(struct otto_dsa_priv *priv,
 	if (pr->dport_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_L4_DPORT))
 		return -1;
 
+	for (int w = 0; w < 4; w++)
+		if (((pr->spm_m >> (16 * w)) & 0xffff) &&
+		    !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_SPM0 + w))
+			return -1;
+
 	/* TODO: Check more */
 
-	return otto_pie_find_free_slot(priv, block);
+	return 0;
 }
 
-int otto_pie_839x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr)
+/* Writes a rule to entry @idx, which the caller holds in pie_use_bm and keeps
+ * whatever comes of it, so that no other rule takes the entry. A failed write
+ * empties the entry again.
+ */
+static int otto_pie_839x_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, int idx)
+{
+	int block = idx / PIE_BLOCK_SIZE;
+	u32 t_select;
+	int j, t, err;
+
+	regmap_read(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(block), &t_select);
+	for (j = 0; j < 2; j++) {
+		t = (t_select >> (j * 3)) & 0x7;
+		if (!otto_pie_839x_verify_template(pr, t))
+			break;
+	}
+	if (j == 2)
+		return -EOPNOTSUPP;
+
+	guard(mutex)(&priv->pie_mutex);
+
+	pr->valid = true;
+	pr->tid = j;
+	pr->tid_m = 0x3;
+	pr->id = idx;
+
+	/* The FIB notifier owns the enable bits of all routing blocks. */
+	if (idx < RTL839X_PIE_L3_FIRST || idx >= RTL839X_PIE_CUTLINE * PIE_BLOCK_SIZE)
+		otto_pie_839x_lookup_enable(priv, idx);
+	err = otto_pie_839x_rule_write(priv, idx, pr);
+	if (err) {
+		struct pie_rule none = {};
+
+		otto_pie_839x_rule_write(priv, idx, &none);
+	}
+
+	return err;
+}
+
+static int otto_pie_839x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr)
 {
 	u32 t_select;
 	int idx, block, j, t;
 	int min_block = 0;
-	int max_block = priv->r->n_pie_blocks / 2;
+	int max_block = RTL839X_PIE_CUTLINE;
 
 	if (pr->is_egress) {
 		min_block = max_block;
-		max_block = priv->r->n_pie_blocks;
+		max_block = priv->pie->n_blocks;
 	}
 
 	mutex_lock(&priv->pie_mutex);
@@ -1837,9 +2110,11 @@ int otto_pie_839x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr)
 		for (j = 0; j < 2; j++) {
 			regmap_read(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(block), &t_select);
 			t = (t_select >> (j * 3)) & 0x7;
-			idx = otto_pie_839x_verify_template(priv, pr, t, block);
-			if (idx >= 0)
-				break;
+			if (!otto_pie_839x_verify_template(pr, t)) {
+				idx = otto_pie_find_free_slot(priv, block);
+				if (idx >= 0)
+					break;
+			}
 		}
 		if (j < 2)
 			break;
@@ -1865,7 +2140,7 @@ int otto_pie_839x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr)
 	return 0;
 }
 
-void otto_pie_839x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
+static void otto_pie_839x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
 {
 	int idx = pr->id;
 
@@ -1875,91 +2150,68 @@ void otto_pie_839x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
 		clear_bit(idx, priv->pie_use_bm);
 }
 
-int otto_pie_839x_l3_rule_read(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
+static int otto_pie_839x_init(struct otto_dsa_priv *priv)
 {
-	if (idx < 0 || idx >= RTL839X_PIE_L3_RULES)
-		return -EINVAL;
-
-	return otto_pie_839x_rule_read(priv, RTL839X_PIE_L3_FIRST + idx, pr);
-}
-
-/* L3 keeps its rules in an order of its own, the longest prefix first, so it
- * writes each one in place, in the rules otto_pie_839x_init() keeps for it. A
- * rule matches the IPv4 or IPv6 destination and takes the template of its
- * block that has it.
- */
-int otto_pie_839x_l3_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
-{
-	u32 t_select;
-	enum rtl839x_template_field_id dip = pr->is_ipv6 ? RTL839X_TEMPLATE_FIELD_DIP2 :
-							     RTL839X_TEMPLATE_FIELD_DIP0;
-	int block, j, t, err;
-
-	if (idx < 0 || idx >= RTL839X_PIE_L3_RULES)
-		return -EINVAL;
-
-	idx += RTL839X_PIE_L3_FIRST;
-	block = idx / PIE_BLOCK_SIZE;
-
-	for (j = 0; j < 2; j++) {
-		regmap_read(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(block), &t_select);
-		t = (t_select >> (j * 3)) & 0x7;
-		if (otto_pie_839x_templ_has(t, dip))
-			break;
-	}
-	if (j == 2)
-		return -EOPNOTSUPP;
-
-	pr->tid = j;
-	pr->tid_m = 0x3;
-	pr->id = idx;
-
-	mutex_lock(&priv->pie_mutex);
-	otto_pie_839x_lookup_enable(priv, idx);
-	err = otto_pie_839x_rule_write(priv, idx, pr);
-	mutex_unlock(&priv->pie_mutex);
-
-	return err;
-}
-
-void otto_pie_839x_init(struct otto_dsa_priv *priv)
-{
+	u8 fields[N_FIXED_FIELDS];
 	u32 template_selectors;
+	int err;
 
 	mutex_init(&priv->pie_mutex);
 
 	guard(mutex)(&priv->pie_mutex);
 
 	/* Power on all PIE blocks */
-	for (int i = 0; i < priv->r->n_pie_blocks; i++)
+	for (int i = 0; i < priv->pie->n_blocks; i++)
 		regmap_write_bits(priv->map, RTL839X_PS_ACL_PWR_CTRL, BIT(i), BIT(i));
 
-	/* Set ingress and egress ACL blocks to 50/50: first Egress block is 9 */
-	regmap_write_bits(priv->map, RTL839X_ACL_CTRL, 0x1f, RTL839X_PIE_CUTLINE);
+	/* Confirm the boundary before assigning any blocks. */
+	err = regmap_write_bits(priv->map, RTL839X_ACL_CTRL, 0x1f, RTL839X_PIE_CUTLINE);
+	if (!err)
+		err = regmap_read(priv->map, RTL839X_ACL_CTRL, &template_selectors);
+	if (err || (template_selectors & 0x1f) != RTL839X_PIE_CUTLINE)
+		return err ?: -EIO;
+	/* Field 2 of template 0 is the inner tag, not the outer one (SDK dal_cypress_acl.c) */
+	regmap_clear_bits(priv->map, RTL839X_ACL_CTRL, RTL839X_ACL_CTRL_TMPLTE_IOTAG_SEL);
 
 	/* Include IPG in metering */
 	regmap_write(priv->map, RTL839X_METER_GLB_CTRL, 1);
 
 	/* Delete all present rules */
-	if (otto_pie_839x_rule_del(priv, 0, priv->r->n_pie_blocks * PIE_BLOCK_SIZE - 1))
-		return;
+	err = otto_pie_839x_rule_del(priv, 0, priv->pie->n_blocks * PIE_BLOCK_SIZE - 1);
+	if (err)
+		return err;
 
-	/* Never hand out L3's rules, see otto_pie_839x_l3_rule_write() */
-	bitmap_set(priv->pie_use_bm, RTL839X_PIE_L3_FIRST, RTL839X_PIE_L3_RULES);
+	for (int i = 0; i < N_FIXED_FIELDS; i++)
+		fields[i] = rtl839x_templates[PIE_USER_TEMPLATE][i];
+	err = otto_pie_user_template_write(priv, RTL839X_ACL_TMPLTE_CTRL(PIE_USER_TEMPLATE),
+					   fields);
+	if (err) {
+		dev_err(priv->dev, "PIE user template %d not set up\n", PIE_USER_TEMPLATE);
+		return err;
+	}
 
-	/* Ingress ACL blocks: predefined templates 2, 3 */
+	/* Never allocate the tag gate, temporary guards or prefix rows to tc. */
+	BUILD_BUG_ON(RTL839X_PIE_L3_FIRST % PIE_BLOCK_SIZE || PIE_L3_RULES % PIE_BLOCK_SIZE);
+	bitmap_set(priv->pie_use_bm, RTL839X_PIE_L3_FIRST - PIE_BLOCK_SIZE,
+		   PIE_L3_RULES + 3 * PIE_BLOCK_SIZE);
+
+	/* Keep the ingress tc templates and tag gate in their original positions. */
 	template_selectors = 2 | (3 << 3);
-	for (int i = 0; i < RTL839X_PIE_L3_FIRST / PIE_BLOCK_SIZE; i++)
+	for (int i = 0; i < RTL839X_HOLD_FIRST - 1; i++)
 		regmap_write(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
+	regmap_write(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(RTL839X_HOLD_FIRST - 1), 0);
 
-	/* L3's blocks: template 1 for its IPv4 rules, 3 for its IPv6 ones */
-	template_selectors = 1 | (3 << 3);
-	for (int i = RTL839X_PIE_L3_FIRST / PIE_BLOCK_SIZE; i < RTL839X_PIE_CUTLINE; i++)
-		regmap_write(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
+	/* The holds and the route rules use identical match fields. */
+	template_selectors = PIE_USER_TEMPLATE | (PIE_USER_TEMPLATE << 3);
+	for (int i = RTL839X_HOLD_FIRST; i < RTL839X_PIE_CUTLINE; i++) {
+		err = regmap_write(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
+		if (err)
+			return err;
+	}
 
-	/* Enable predefined templates 0, 1 for blocks 9-11 */
+	/* Remaining egress blocks using templates 0 and 1. */
 	template_selectors = 0 | (1 << 3);
-	for (int i = 9; i < 12; i++)
+	for (int i = RTL839X_PIE_CUTLINE; i < 12; i++)
 		regmap_write(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
 
 	/* Enable predefined templates 2, 3 for blocks 12-14 */
@@ -1971,7 +2223,24 @@ void otto_pie_839x_init(struct otto_dsa_priv *priv)
 	template_selectors = 2 | (3 << 3);
 	for (int i = 15; i < 18; i++)
 		regmap_write(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
+
+	return 0;
 }
+
+const struct otto_pie_cfg otto_pie_839x_cfg = {
+	.cls_flower = true,
+	.gate_rules = PIE_BLOCK_SIZE,
+	.hold_rules = 2 * PIE_BLOCK_SIZE,
+	.l3_first = RTL839X_PREFIX_FIRST * PIE_BLOCK_SIZE,
+	.n_blocks = 18,
+
+	.init = otto_pie_839x_init,
+	.rule_add = otto_pie_839x_rule_add,
+	.rule_install = otto_pie_839x_rule_install,
+	.rule_read = otto_pie_839x_rule_read,
+	.rule_rm = otto_pie_839x_rule_rm,
+	.rule_write = otto_pie_839x_rule_write,
+};
 
 /* RTL930X */
 
@@ -2293,7 +2562,7 @@ static void otto_pie_930x_write_action(u32 r[],  struct pie_rule *pr)
 	if (pr->drop) {
 		r[14] |= BIT(24) | BIT(25) | BIT(26); /* Do Green, Yellow and Red drops */
 		/* Actually DROP, not PERMIT in Green / Yellow / Red */
-		r[14] |= BIT(23) | BIT(22) | BIT(20);
+		r[14] |= BIT(23) | BIT(22) | BIT(21);
 	} else {
 		r[14] |= pr->fwd_sel ? BIT(27) : 0;
 		r[14] |= pr->fwd_act << 18;
@@ -2344,14 +2613,14 @@ void otto_pie_930x_rule_dump_raw(u32 r[])
 	pr_debug("r 13-16: %08x %08x %08x %08x\n", r[13], r[14], r[15], r[16]);
 }
 
-int otto_pie_930x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
+static int otto_pie_930x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
 {
 	u32 r[19] = {};
 	int block = idx / PIE_BLOCK_SIZE;
 	int tbl, template, err;
 	u32 t_select;
 
-	if (idx < 0 || idx >= priv->r->n_pie_blocks * PIE_BLOCK_SIZE || pr->tid > 1)
+	if (idx < 0 || idx >= priv->pie->n_blocks * PIE_BLOCK_SIZE || pr->tid > 1)
 		return -EINVAL;
 
 	/* Invalidating a row must not depend on reading its template selector. */
@@ -2480,22 +2749,26 @@ static int otto_pie_930x_verify_template(struct otto_dsa_priv *priv,
 	return otto_pie_find_free_slot(priv, block);
 }
 
-int otto_pie_930x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr)
+static int otto_pie_930x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr)
 {
 	u32 t_select;
 	int idx, block, j, t, err;
 	int min_block = 0;
-	int max_block = priv->r->n_pie_blocks / 2;
+	int max_block = priv->pie->n_blocks / 2;
 
 	if (pr->is_egress) {
 		min_block = max_block;
-		max_block = priv->r->n_pie_blocks;
+		max_block = priv->pie->n_blocks;
 	}
 	pr_debug("In %s\n", __func__);
 
 	mutex_lock(&priv->pie_mutex);
 
 	for (block = min_block; block < max_block; block++) {
+		if (READ_ONCE(priv->flow_pie_reserved) &&
+		    block >= RTL930X_PIE_FLOW_FIRST / PIE_BLOCK_SIZE &&
+		    block < RTL930X_PIE_FLOW_END / PIE_BLOCK_SIZE)
+			continue;
 		if (priv->pie_failed_blocks & BIT(block))
 			continue;
 		err = regmap_read(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(block), &t_select);
@@ -2540,6 +2813,45 @@ out_unlock:
 	return err;
 }
 
+/* Reserve PIE rows RTL930X_PIE_FLOW_FIRST to RTL930X_PIE_FLOW_END, and the
+ * LOG entries their rule IDs count into, for a classifier that programs them
+ * itself. TC rules and standalone packet counters must not use any of them
+ * yet. The row check holds pie_mutex and the LOG check the counter
+ * allocator's lock, so neither allocator can hand out what was checked. The
+ * caller holds pie_mutex. A reservation has a single owner: until it is
+ * released, reserving again fails.
+ */
+int otto_pie_930x_flow_reserve(struct otto_dsa_priv *priv)
+{
+	int idx;
+
+	lockdep_assert_held(&priv->pie_mutex);
+	if (priv->flow_pie_reserved)
+		return -EBUSY;
+	idx = find_next_bit(priv->pie_use_bm, RTL930X_PIE_FLOW_END, RTL930X_PIE_FLOW_FIRST);
+	if (idx < RTL930X_PIE_FLOW_END)
+		return -EBUSY;
+
+	guard(mutex)(&priv->reg_mutex);
+	idx = find_next_bit(priv->octet_cntr_use_bm, RTL930X_PIE_FLOW_END,
+			    RTL930X_PIE_FLOW_FIRST);
+	if (idx < RTL930X_PIE_FLOW_END)
+		return -EBUSY;
+	WRITE_ONCE(priv->flow_pie_reserved, true);
+
+	return 0;
+}
+
+/* Return the reserved rows to TC and their LOG entries to the counter
+ * allocator. The caller holds pie_mutex and has emptied every reserved row.
+ */
+void otto_pie_930x_flow_release(struct otto_dsa_priv *priv)
+{
+	lockdep_assert_held(&priv->pie_mutex);
+	guard(mutex)(&priv->reg_mutex);
+	WRITE_ONCE(priv->flow_pie_reserved, false);
+}
+
 /* Delete a range of Packet Inspection Engine rules */
 static int otto_pie_930x_rule_del(struct otto_dsa_priv *priv, int index_from, int index_to)
 {
@@ -2566,11 +2878,11 @@ out:
 	return err;
 }
 
-void otto_pie_930x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
+static void otto_pie_930x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
 {
 	int idx = pr->id;
 
-	if (idx < 0 || idx >= priv->r->n_pie_blocks * PIE_BLOCK_SIZE)
+	if (idx < 0 || idx >= priv->pie->n_blocks * PIE_BLOCK_SIZE)
 		return;
 
 	guard(mutex)(&priv->pie_mutex);
@@ -2579,9 +2891,10 @@ void otto_pie_930x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
 		clear_bit(idx, priv->pie_use_bm);
 }
 
-void otto_pie_930x_init(struct otto_dsa_priv *priv)
+static int otto_pie_930x_init(struct otto_dsa_priv *priv)
 {
 	u32 template_selectors;
+	int err;
 
 	mutex_init(&priv->pie_mutex);
 
@@ -2596,32 +2909,45 @@ void otto_pie_930x_init(struct otto_dsa_priv *priv)
 	regmap_write_bits(priv->map, RTL930X_METER_GLB_CTRL, 1, 1);
 
 	/* Delete all present rules, block size is 128 on all SoC families */
-	if (otto_pie_930x_rule_del(priv, 0, priv->r->n_pie_blocks * 128 - 1))
-		return;
+	err = otto_pie_930x_rule_del(priv, 0, priv->pie->n_blocks * PIE_BLOCK_SIZE - 1);
+	if (err)
+		return err;
 
 	/* Assign blocks 0-7 to VACL phase (bit = 0), blocks 8-15 to IACL (bit = 1) */
 	regmap_write(priv->map, RTL930X_PIE_BLK_PHASE_CTRL, 0xff00);
 
 	/* Enable predefined templates 0, 1 for first quarter of all blocks */
 	template_selectors = 0 | (1 << 4);
-	for (int i = 0; i < priv->r->n_pie_blocks / 4; i++)
+	for (int i = 0; i < priv->pie->n_blocks / 4; i++)
 		regmap_write(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(i), template_selectors);
 
 	/* Enable predefined templates 2, 3 for second quarter of all blocks */
 	template_selectors = 2 | (3 << 4);
-	for (int i = priv->r->n_pie_blocks / 4; i < priv->r->n_pie_blocks / 2; i++)
+	for (int i = priv->pie->n_blocks / 4; i < priv->pie->n_blocks / 2; i++)
 		regmap_write(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(i), template_selectors);
 
 	/* Enable predefined templates 0, 1 for third half of all blocks */
 	template_selectors = 0 | (1 << 4);
-	for (int i = priv->r->n_pie_blocks / 2; i < priv->r->n_pie_blocks * 3 / 4; i++)
+	for (int i = priv->pie->n_blocks / 2; i < priv->pie->n_blocks * 3 / 4; i++)
 		regmap_write(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(i), template_selectors);
 
 	/* Enable predefined templates 2, 3 for fourth quater of all blocks */
 	template_selectors = 2 | (3 << 4);
-	for (int i = priv->r->n_pie_blocks * 3 / 4; i < priv->r->n_pie_blocks; i++)
+	for (int i = priv->pie->n_blocks * 3 / 4; i < priv->pie->n_blocks; i++)
 		regmap_write(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(i), template_selectors);
+
+	return 0;
 }
+
+const struct otto_pie_cfg otto_pie_930x_cfg = {
+	.cls_flower = true,
+	.n_blocks = 16,
+	.rule_id_is_log_counter = true,
+
+	.init = otto_pie_930x_init,
+	.rule_add = otto_pie_930x_rule_add,
+	.rule_rm = otto_pie_930x_rule_rm,
+};
 
 /* RTL931X */
 
@@ -3005,7 +3331,7 @@ static void otto_pie_931x_rule_dump_raw(u32 r[])
 	pr_debug("r 13-16: %08x %08x %08x %08x\n", r[13], r[14], r[15], r[16]);
 }
 
-int otto_pie_931x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
+static int otto_pie_931x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
 {
 	int tbl = otto_table_acquire(RTL9310_TBL_IACL);
 	u32 r[22];
@@ -3099,16 +3425,16 @@ static int otto_pie_931x_verify_template(struct otto_dsa_priv *priv,
 	return otto_pie_find_free_slot(priv, block);
 }
 
-int otto_pie_931x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr)
+static int otto_pie_931x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr)
 {
 	u32 t_select;
 	int idx, block, j;
 	int min_block = 0;
-	int max_block = priv->r->n_pie_blocks / 2;
+	int max_block = priv->pie->n_blocks / 2;
 
 	if (pr->is_egress) {
 		min_block = max_block;
-		max_block = priv->r->n_pie_blocks;
+		max_block = priv->pie->n_blocks;
 	}
 	pr_debug("In %s\n", __func__);
 
@@ -3180,7 +3506,7 @@ out:
 	return err;
 }
 
-void otto_pie_931x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
+static void otto_pie_931x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
 {
 	int idx = pr->id;
 
@@ -3190,9 +3516,10 @@ void otto_pie_931x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
 		clear_bit(idx, priv->pie_use_bm);
 }
 
-void otto_pie_931x_init(struct otto_dsa_priv *priv)
+static int otto_pie_931x_init(struct otto_dsa_priv *priv)
 {
 	u32 template_selectors;
+	int err;
 
 	mutex_init(&priv->pie_mutex);
 
@@ -3207,19 +3534,20 @@ void otto_pie_931x_init(struct otto_dsa_priv *priv)
 	regmap_write_bits(priv->map, RTL931X_METER_GLB_CTRL, 1, 1);
 
 	/* Delete all present rules, block size is 128 on all SoC families */
-	if (otto_pie_931x_rule_del(priv, 0, priv->r->n_pie_blocks * 128 - 1))
-		return;
+	err = otto_pie_931x_rule_del(priv, 0, priv->pie->n_blocks * PIE_BLOCK_SIZE - 1);
+	if (err)
+		return err;
 
 	/* Assign first half blocks 0-7 to VACL phase, second half to IACL */
 	/* 3 bits are used for each block, values for PIE blocks are */
 	/* 6: Disabled, 0: VACL, 1: IACL, 2: EACL */
 	/* And for OpenFlow Flow blocks: 3: Ingress Flow table 0, */
 	/* 4: Ingress Flow Table 3, 5: Egress flow table 0 */
-	for (int i = 0; i < priv->r->n_pie_blocks; i++) {
+	for (int i = 0; i < priv->pie->n_blocks; i++) {
 		int pos = (i % 10) * 3;
 		u32 r = RTL931X_PIE_BLK_PHASE_CTRL + 4 * (i / 10);
 
-		if (i < priv->r->n_pie_blocks / 2)
+		if (i < priv->pie->n_blocks / 2)
 			regmap_write_bits(priv->map, r, 0x7 << pos, 0);
 		else
 			regmap_write_bits(priv->map, r, 0x7 << pos, 1 << pos);
@@ -3227,21 +3555,31 @@ void otto_pie_931x_init(struct otto_dsa_priv *priv)
 
 	/* Enable predefined templates 0, 1 for first quarter of all blocks */
 	template_selectors = 0 | (1 << 4);
-	for (int i = 0; i < priv->r->n_pie_blocks / 4; i++)
+	for (int i = 0; i < priv->pie->n_blocks / 4; i++)
 		regmap_write(priv->map, RTL931X_PIE_BLK_TMPLTE_CTRL(i), template_selectors);
 
 	/* Enable predefined templates 2, 3 for second quarter of all blocks */
 	template_selectors = 2 | (3 << 4);
-	for (int i = priv->r->n_pie_blocks / 4; i < priv->r->n_pie_blocks / 2; i++)
+	for (int i = priv->pie->n_blocks / 4; i < priv->pie->n_blocks / 2; i++)
 		regmap_write(priv->map, RTL931X_PIE_BLK_TMPLTE_CTRL(i), template_selectors);
 
 	/* Enable predefined templates 0, 1 for third quater of all blocks */
 	template_selectors = 0 | (1 << 4);
-	for (int i = priv->r->n_pie_blocks / 2; i < priv->r->n_pie_blocks * 3 / 4; i++)
+	for (int i = priv->pie->n_blocks / 2; i < priv->pie->n_blocks * 3 / 4; i++)
 		regmap_write(priv->map, RTL931X_PIE_BLK_TMPLTE_CTRL(i), template_selectors);
 
 	/* Enable predefined templates 2, 3 for fourth quater of all blocks */
 	template_selectors = 2 | (3 << 4);
-	for (int i = priv->r->n_pie_blocks * 3 / 4; i < priv->r->n_pie_blocks; i++)
+	for (int i = priv->pie->n_blocks * 3 / 4; i < priv->pie->n_blocks; i++)
 		regmap_write(priv->map, RTL931X_PIE_BLK_TMPLTE_CTRL(i), template_selectors);
+
+	return 0;
 }
+
+const struct otto_pie_cfg otto_pie_931x_cfg = {
+	.n_blocks = 16,
+
+	.init = otto_pie_931x_init,
+	.rule_add = otto_pie_931x_rule_add,
+	.rule_rm = otto_pie_931x_rule_rm,
+};

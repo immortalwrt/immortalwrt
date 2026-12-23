@@ -798,7 +798,8 @@ define Device/cudy_c200p
   DEVICE_MODEL := C200P
   IMAGE_SIZE := 15872k
   UIMAGE_NAME := R74
-  DEVICE_PACKAGES := -uboot-envtools -wpad-openssl kmod-usb3
+  DEVICE_PACKAGES := -uboot-envtools -wpad-openssl kmod-usb3 \
+	kmod-pse-icplus-ip804
 endef
 TARGET_DEVICES += cudy_c200p
 
@@ -3485,6 +3486,20 @@ define Device/wavlink_wl-wn531a6
   IMAGE_SIZE := 15040k
 endef
 TARGET_DEVICES += wavlink_wl-wn531a6
+
+define Device/wavlink_wl-wn531ax2
+  DEVICE_VENDOR := Wavlink
+  DEVICE_MODEL := WL-WN531AX2
+  DEVICE_DTS_CONFIG := config@1
+  DEVICE_PACKAGES := kmod-usb3 kmod-mt7915-firmware kmod-ledtrig-network
+  IMAGE_SIZE := 15808k
+  KERNEL_LOADADDR := 0x82000000
+  KERNEL := kernel-bin | relocate-kernel $(loadaddr-y) | lzma | \
+	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
+  IMAGE/sysupgrade.bin := append-kernel | pad-to $$$$(BLOCKSIZE) | \
+	append-rootfs | pad-rootfs | check-size | append-metadata
+endef
+TARGET_DEVICES += wavlink_wl-wn531ax2
 
 define Device/wavlink_wl-wn533a8
   $(Device/dsa-migration)

@@ -32,9 +32,15 @@ MESON_BUILD_DIR:=$(PKG_BUILD_DIR)/openwrt-build
 MESON_VARS:=
 MESON_ARGS:=
 
+# crates must match the unstable rustc options libstd-rust is built with
 MESON_RUST_VARS=$(if $(__inc_rust_values), \
+	$(if $(CONFIG_USE_RUST_TOOLCHAIN),RUSTC_BOOTSTRAP=1) \
 	$(if $(RUST_LIBCLANG_PATH),LIBCLANG_PATH=$(RUST_LIBCLANG_PATH)) \
 	$(if $(RUST_CLANG_PATH),CLANG_PATH=$(RUST_CLANG_PATH)))
+# libclang does not recognise the OpenWrt GCC under the Rust target triple
+MESON_BINDGEN_CLANG_ARGS=--sysroot=$(TOOLCHAIN_ROOT_DIR) \
+	--gcc-install-dir=$(patsubst %/,%,$(dir $(shell $(TARGET_CC_NOCACHE) -print-libgcc-file-name))) \
+	$(if $(RUST_CLANG_RESOURCE_DIR),-resource-dir=$(RUST_CLANG_RESOURCE_DIR))
 PKG_BUILD_DEPENDS += $(if $(__inc_rust_values),$(RUST_PKG_BUILD_DEPENDS))
 PKG_CONFIG_DEPENDS += $(if $(__inc_rust_values),$(RUST_PKG_CONFIG_DEPENDS))
 
@@ -107,8 +113,8 @@ define Meson/CreateCrossFile
 		-e "s|@CPU@|$(MESON_CPU)|" \
 		-e "s|@ENDIAN@|$(if $(CONFIG_BIG_ENDIAN),big,little)|" \
 		$(if $(__inc_rust_values), \
-			-e "s|@RUSTC@|'$(RUSTC)'$(comma) '--target'$(comma) '$(RUSTC_TARGET_ARCH)'$(comma)$(foreach FLAG,$(CARGO_RUSTFLAGS),'$(FLAG)',)|" \
-			-e "s|@BINDGEN_CLANG_ARGS@|'--sysroot=$(TOOLCHAIN_ROOT_DIR)'|", \
+			-e "s|@RUSTC@|'$(RUSTC)'$(comma) '--target'$(comma) '$(RUSTC_TARGET_ARCH)'$(comma)$(foreach FLAG,$(CARGO_RUSTFLAGS) $(if $(CONFIG_USE_RUST_TOOLCHAIN),$(RUST_UNSTABLE_FLAGS)),'$(FLAG)',)|" \
+			-e "s|@BINDGEN_CLANG_ARGS@|$(foreach FLAG,$(MESON_BINDGEN_CLANG_ARGS),'$(FLAG)',)|", \
 			-e "/@RUSTC@/d" \
 			-e "/@BINDGEN_CLANG_ARGS@/d") \
 		< $(MESON_DIR)/openwrt-cross.txt.in \
@@ -159,7 +165,7 @@ define Build/Compile/Meson
 endef
 
 define Build/Install/Meson
-	+DESTDIR="$(PKG_INSTALL_DIR)" $(NINJA) -C $(MESON_BUILD_DIR) install
+	+DESTDIR="$(PKG_INSTALL_DIR)" $(MESON_RUST_VARS) $(NINJA) -C $(MESON_BUILD_DIR) install
 endef
 
 Host/Configure=$(call Host/Configure/Meson)

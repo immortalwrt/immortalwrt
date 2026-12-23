@@ -86,8 +86,43 @@
 		#address-cells = <1>;
 		#size-cells = <1>;
 
+		mdio_aux_ctrl: mdio-aux {
+			compatible = "realtek,rtl9330-aux-mdio";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			pinctrl-0 = <&pinmux_gpio_mdio_en>;
+			pinctrl-names = "default";
+			status = "disabled";
+
+			mdio_aux_bus0: mdio@0 {
+				reg = <0>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+			};
+
+			mdio_aux_bus1: mdio@1 {
+				reg = <1>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+			};
+		};
+
 		mdio_serdes: mdio-serdes {
 			compatible = "realtek,rtl9330-serdes-mdio";
+		};
+	};
+
+	pinmux@2000600 {
+		compatible = "pinctrl-single";
+		reg = <0 0x02000600 0 0x4>;
+
+		pinctrl-single,bit-per-mux;
+		pinctrl-single,register-width = <32>;
+		pinctrl-single,function-mask = <0x1>;
+		#pinctrl-cells = <2>;
+
+		pinmux_gpio_mdio_en: gpio-mdio-en {
+			pinctrl-single,bits = <0x0 0x10000 0x10000>;
 		};
 	};
 };

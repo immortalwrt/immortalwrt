@@ -699,6 +699,23 @@ END_JSON
 	print "[$json]";
 }
 
+sub image_manifest_licenses($)
+{
+	my %licenses;
+	my $file = shift;
+
+	defined $file or return;
+	open FILE, "<$file" or die "Cannot open '$file': $!\n";
+	my $packages = JSON::PP->new->decode(do { local $/; <FILE> });
+	close FILE;
+
+	foreach my $pkg (@$packages) {
+		$licenses{$pkg->{name}} = $pkg->{license} // "";
+	}
+
+	return %licenses;
+}
+
 sub image_manifest_packages($)
 {
 	my %packages;
@@ -721,6 +738,21 @@ sub cyclonedx_licenses($)
 	$license =~ /\s(AND|OR|WITH)\s/ and return { "expression" => $license };
 
 	return map { { "license" => { "name" => $_ } } } split(/\s+/, $license);
+}
+
+sub cyclonedx_version($$)
+{
+	my ($name, $version) = @_;
+	return $version unless $version;
+
+	# Separately versioned kmods append their source version to the kernel
+	# version, using a dot or a plus sign depending on the OpenWrt release.
+	return $version if $name =~ /^kmod-/ and
+		$version =~ /^\d+\.\d+(?:\.\d+(?:[-_]rc\d+)?|[-_]rc\d+)[.+]/;
+
+	$version =~ s/-r\d+$//;
+	return $1 if $name =~ /^(kernel|kmod-)/ and $version =~ /^(\d+\.\d+\.\d+)/;
+	return $version;
 }
 
 sub dump_cyclonedxsbom_json {
@@ -763,11 +795,14 @@ sub dump_cyclonedxsbom_json {
 sub gen_image_cyclonedxsbom() {
 	my $pkginfo = shift @ARGV;
 	my $imgmanifest = shift @ARGV;
+	my $imglicenses = shift @ARGV;
 	my @components;
 	my %image_packages;
+	my %image_licenses;
 
 	%image_packages = image_manifest_packages($imgmanifest);
 	%image_packages or exit 1;
+	%image_licenses = image_manifest_licenses($imglicenses);
 	parse_package_metadata($pkginfo) or exit 1;
 
 	$package{"kernel"} = {
@@ -791,6 +826,7 @@ sub gen_image_cyclonedxsbom() {
 			$pkg = $package{$abimap{$name}};
 			next if !$pkg;
 		}
+		$pkg->{license} = $image_licenses{$name} if defined $image_licenses{$name};
 
 		my @licenses = cyclonedx_licenses($pkg->{license});
 		my $type;
@@ -809,14 +845,7 @@ sub gen_image_cyclonedxsbom() {
 			}
 		}
 
-		my $version = $pkg->{version};
-		if ($image_packages{$name}) {
-			$version = $image_packages{$name};
-		}
-		$version =~ s/-r\d+$// if $version;
-		if ($name =~ /^(kernel|kmod-)/ and $version =~ /^(\d+\.\d+\.\d+)/) {
-			$version = $1;
-		}
+		my $version = cyclonedx_version($name, $image_packages{$name} || $pkg->{version});
 
 		push @components, {
 			name => $pkg->{name},
@@ -859,11 +888,7 @@ sub gen_package_cyclonedxsbom() {
 			}
 		}
 
-		my $version = $pkg->{version};
-		$version =~ s/-r\d+$// if $version;
-		if ($name =~ /^(kernel|kmod-)/ and $version =~ /^(\d+\.\d+\.\d+)/) {
-			$version = $1;
-		}
+		my $version = cyclonedx_version($name, $pkg->{version});
 
 		push @components, {
 			name => $name,
@@ -903,7 +928,7 @@ Available Commands:
 	$0 source [file] 				Package source file information
 	$0 pkgaux [file]				Package auxiliary variables in makefile format
 	$0 pkgmanifestjson [file]			Package manifests in JSON format
-	$0 imgcyclonedxsbom <file> [manifest]	Image package manifest in CycloneDX SBOM JSON format
+	$0 imgcyclonedxsbom <file> [manifest] [licenses]	Image package manifest in CycloneDX SBOM JSON format
 	$0 pkgcyclonedxsbom <file>			Package manifest in CycloneDX SBOM JSON format
 	$0 license [file] 				Package license information
 	$0 licensefull [file] 			Package license information (full list)

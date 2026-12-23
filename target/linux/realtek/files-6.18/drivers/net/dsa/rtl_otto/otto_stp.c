@@ -15,135 +15,118 @@
 #define RTL930X_ST_CTRL				(0x8798)
 #define RTL931X_ST_CTRL				(0x8000)
 
-void otto_stp_838x_init(struct otto_dsa_priv *priv)
+static void otto_stp_838x_init(struct otto_dsa_priv *priv)
 {
 	regmap_write(priv->map, RTL838X_VLAN_STP_CTRL, 0);
 }
 
-void otto_stp_839x_init(struct otto_dsa_priv *priv)
+const struct otto_stp_cfg otto_stp_838x_cfg = {
+	.msti_port_offset = 0,
+	.msti_tbl = RTL8380_TBL_MSTI,
+	.msti_words = 2,
+	.n_mst = 64,
+
+	.init = otto_stp_838x_init,
+};
+
+static void otto_stp_839x_init(struct otto_dsa_priv *priv)
 {
 	regmap_write(priv->map, RTL839X_ST_CTRL, 0);
 }
 
-void otto_stp_930x_init(struct otto_dsa_priv *priv)
+const struct otto_stp_cfg otto_stp_839x_cfg = {
+	.msti_port_offset = 12,
+	.msti_tbl = RTL8390_TBL_MSTI,
+	.msti_words = 4,
+	.n_mst = 256,
+
+	.init = otto_stp_839x_init,
+};
+
+static void otto_stp_930x_init(struct otto_dsa_priv *priv)
 {
 	regmap_write(priv->map, RTL930X_ST_CTRL, 0);
 }
 
-void otto_stp_931x_init(struct otto_dsa_priv *priv)
+const struct otto_stp_cfg otto_stp_930x_cfg = {
+	.msti_port_offset = 3,
+	.msti_tbl = RTL9300_TBL_MSTI,
+	.msti_words = 2,
+	.n_mst = 64,
+
+	.init = otto_stp_930x_init,
+};
+
+static void otto_stp_931x_init(struct otto_dsa_priv *priv)
 {
 	regmap_write(priv->map, RTL931X_ST_CTRL, 0);
 }
 
-int otto_stp_838x_get(struct otto_dsa_priv *priv, u16 msti, int port)
+const struct otto_stp_cfg otto_stp_931x_cfg = {
+	.msti_port_offset = 8,
+	.msti_tbl = RTL9310_TBL_MSTI,
+	.msti_words = 4,
+	.n_mst = 128,
+
+	.init = otto_stp_931x_init,
+};
+
+/* Keep the buffer size passed to the table API equal to the MSTI row size. */
+union otto_stp_row {
+	u32 narrow[2];
+	u32 wide[4];
+};
+
+/* Each word holds 16 two-bit states, starting in the last word of the row. */
+static void otto_stp_port_field(const struct otto_stp_cfg *cfg, int port,
+				int *word, int *shift)
 {
-	int idx = 1 - (port / 16);
-	int bit = 2 * (port % 16);
-	/* port < priv->r->cpu_port (RTL838X_CPU_PORT == 28), so idx is 0 or 1 */
-	u32 buf[2];
-	int state;
-
-	otto_table_read(RTL8380_TBL_MSTI, msti, &buf);
-	state = (buf[idx] >> bit) & 0x3;
-
-	return state;
+	port += cfg->msti_port_offset;
+	*word = cfg->msti_words - 1 - port / 16;
+	*shift = 2 * (port % 16);
 }
 
-void otto_stp_838x_set(struct otto_dsa_priv *priv, u16 msti, int port, int state)
+static int otto_stp_get(struct otto_dsa_priv *priv, u16 msti, int port)
 {
-	int tbl = otto_table_acquire(RTL8380_TBL_MSTI);
-	int idx = 1 - (port / 16);
-	int bit = 2 * (port % 16);
-	/* port < priv->r->cpu_port (RTL838X_CPU_PORT == 28), so idx is 0 or 1 */
-	u32 buf[2];
+	const struct otto_stp_cfg *cfg = priv->stp;
+	union otto_stp_row row;
+	int word, shift, err;
 
-	__otto_table_read(tbl, msti, &buf);
-	buf[idx] = (buf[idx] & ~(0x3 << bit)) | (state << bit);
-	__otto_table_write(tbl, msti, &buf);
-	otto_table_release(tbl);
+	otto_stp_port_field(cfg, port, &word, &shift);
+	if (cfg->msti_words == 2)
+		err = otto_table_read(cfg->msti_tbl, msti, &row.narrow);
+	else
+		err = otto_table_read(cfg->msti_tbl, msti, &row.wide);
+	if (err)
+		return err;
+
+	return (row.wide[word] >> shift) & 3;
 }
 
-int otto_stp_839x_get(struct otto_dsa_priv *priv, u16 msti, int port)
+static void otto_stp_set(struct otto_dsa_priv *priv, u16 msti, int port, u32 state)
 {
-	int idx = 3 - ((port + 12) / 16);
-	int bit = 2 * ((port + 12) % 16);
-	/* port < priv->r->cpu_port (RTL839X_CPU_PORT == 52), so idx is 0..3 */
-	u32 buf[4];
-	int state;
+	const struct otto_stp_cfg *cfg = priv->stp;
+	union otto_stp_row row;
+	int word, shift, tbl, err;
 
-	otto_table_read(RTL8390_TBL_MSTI, msti, &buf);
-	state = (buf[idx] >> bit) & 0x3;
+	otto_stp_port_field(cfg, port, &word, &shift);
+	tbl = otto_table_acquire(cfg->msti_tbl);
+	if (tbl < 0)
+		return;
 
-	return state;
-}
+	if (cfg->msti_words == 2)
+		err = __otto_table_read(tbl, msti, &row.narrow);
+	else
+		err = __otto_table_read(tbl, msti, &row.wide);
+	if (err)
+		goto out;
 
-void otto_stp_839x_set(struct otto_dsa_priv *priv, u16 msti, int port, int state)
-{
-	int tbl = otto_table_acquire(RTL8390_TBL_MSTI);
-	int idx = 3 - ((port + 12) / 16);
-	int bit = 2 * ((port + 12) % 16);
-	/* port < priv->r->cpu_port (RTL839X_CPU_PORT == 52), so idx is 0..3 */
-	u32 buf[4];
-
-	__otto_table_read(tbl, msti, &buf);
-	buf[idx] = (buf[idx] & ~(0x3 << bit)) | (state << bit);
-	__otto_table_write(tbl, msti, &buf);
-	otto_table_release(tbl);
-}
-
-int otto_stp_930x_get(struct otto_dsa_priv *priv, u16 msti, int port)
-{
-	int idx = 1 - ((port + 3) / 16);
-	int bit = 2 * ((port + 3) % 16);
-	/* port ranges 0..RTL930X_CPU_PORT (28), so idx is always 0 or 1 */
-	u32 buf[2];
-	int state;
-
-	otto_table_read(RTL9300_TBL_MSTI, msti, &buf);
-	state = (buf[idx] >> bit) & 0x3;
-
-	return state;
-}
-
-void otto_stp_930x_set(struct otto_dsa_priv *priv, u16 msti, int port, int state)
-{
-	int tbl = otto_table_acquire(RTL9300_TBL_MSTI);
-	int idx = 1 - ((port + 3) / 16);
-	int bit = 2 * ((port + 3) % 16);
-	/* port ranges 0..RTL930X_CPU_PORT (28), so idx is always 0 or 1 */
-	u32 buf[2];
-
-	__otto_table_read(tbl, msti, &buf);
-	buf[idx] = (buf[idx] & ~(0x3 << bit)) | (state << bit);
-	__otto_table_write(tbl, msti, &buf);
-	otto_table_release(tbl);
-}
-
-int otto_stp_931x_get(struct otto_dsa_priv *priv, u16 msti, int port)
-{
-	int idx = 3 - ((port + 8) / 16);
-	int bit = 2 * ((port + 8) % 16);
-	/* port ranges 0..55 (RTL931x covers ports 0 to 55 only), so idx is 0..3 */
-	u32 buf[4];
-	int state;
-
-	otto_table_read(RTL9310_TBL_MSTI, msti, &buf);
-	state = (buf[idx] >> bit) & 0x3;
-
-	return state;
-}
-
-void otto_stp_931x_set(struct otto_dsa_priv *priv, u16 msti, int port, int state)
-{
-	int tbl = otto_table_acquire(RTL9310_TBL_MSTI);
-	int idx = 3 - ((port + 8) / 16);
-	int bit = 2 * ((port + 8) % 16);
-	/* port ranges 0..55 (RTL931x covers ports 0 to 55 only), so idx is 0..3 */
-	u32 buf[4];
-
-	__otto_table_read(tbl, msti, &buf);
-	buf[idx] = (buf[idx] & ~(0x3 << bit)) | (state << bit);
-	__otto_table_write(tbl, msti, &buf);
+	row.wide[word] = (row.wide[word] & ~(3U << shift)) | (state << shift);
+	if (cfg->msti_words == 2)
+		__otto_table_write(tbl, msti, &row.narrow);
+	else
+		__otto_table_write(tbl, msti, &row.wide);
+out:
 	otto_table_release(tbl);
 }
 
@@ -160,7 +143,7 @@ static void otto_stp_port_slot_state_set(struct otto_dsa_priv *priv, int port,
 	if (mst_slot)
 		priv->msts[mst_slot - 1].port_req[port] = state;
 
-	/* With lag_tx_uses_member_mask, a LAG member that may not transmit is
+	/* With tx_uses_member_mask, a LAG member that may not transmit is
 	 * taken out of the hardware trunk. With link up it then floods and
 	 * learns as a port of its own, next to the trunk the bridge sees as
 	 * one port: a loop STP cannot break. Keep such a port blocking until
@@ -171,7 +154,7 @@ static void otto_stp_port_slot_state_set(struct otto_dsa_priv *priv, int port,
 	 * offload.
 	 */
 	dp = dsa_to_port(priv->ds, port);
-	if (priv->r->lag_tx_uses_member_mask && dp &&
+	if (priv->lag->tx_uses_member_mask && dp &&
 	    (priv->lagmembers & BIT_ULL(port)) &&
 	    !dp->lag_tx_enabled && state != BR_STATE_DISABLED)
 		state = BR_STATE_BLOCKING;
@@ -195,7 +178,7 @@ static void otto_stp_port_slot_state_set(struct otto_dsa_priv *priv, int port,
 		return;
 	}
 
-	priv->r->stp_set(priv, mst_slot, port, hw_state);
+	otto_stp_set(priv, mst_slot, port, hw_state);
 }
 
 /**
@@ -242,7 +225,7 @@ static int otto_stp_slot_find(struct otto_dsa_priv *priv, u16 msti)
 		return -EINVAL;
 
 	/* search for existing entry */
-	for (i = 0; i < priv->r->n_mst - 1; i++) {
+	for (i = 0; i < priv->stp->n_mst - 1; i++) {
 		if (priv->msts[i].msti != msti)
 			continue;
 
@@ -284,7 +267,7 @@ static int otto_stp_slot_get(struct otto_dsa_priv *priv, u16 msti)
 		return ret;
 
 	/* search for free slot */
-	for (i = 0; i < priv->r->n_mst - 1; i++) {
+	for (i = 0; i < priv->stp->n_mst - 1; i++) {
 		if (priv->msts[i].msti != 0)
 			continue;
 
@@ -330,7 +313,7 @@ static int otto_stp_slot_recycle(struct otto_dsa_priv *priv, u16 msti, u16 old_m
 	if (msti > 4095)
 		return -EINVAL;
 
-	if (old_mst_slot >= priv->r->n_mst)
+	if (old_mst_slot >= priv->stp->n_mst)
 		return -EINVAL;
 
 	index = old_mst_slot - 1;
@@ -353,7 +336,7 @@ static int otto_stp_slot_recycle(struct otto_dsa_priv *priv, u16 msti, u16 old_m
 
 static void otto_stp_slot_release(struct kref *ref)
 {
-	struct rtldsa_mst *slot = container_of(ref, struct rtldsa_mst, refcount);
+	struct otto_stp_mst *slot = container_of(ref, struct otto_stp_mst, refcount);
 
 	slot->msti = 0;
 }
@@ -375,7 +358,7 @@ bool otto_stp_slot_put(struct otto_dsa_priv *priv, u16 mst_slot)
 	if (mst_slot == 0)
 		return 0;
 
-	if (mst_slot >= priv->r->n_mst)
+	if (mst_slot >= priv->stp->n_mst)
 		return 0;
 
 	index = mst_slot - 1;
@@ -419,20 +402,19 @@ void otto_stp_port_non_cist_states_set(struct otto_dsa_priv *priv, int port, u8 
 {
 	unsigned int i;
 
-	for (i = 1; i < priv->r->n_mst; i++)
+	for (i = 1; i < priv->stp->n_mst; i++)
 		otto_stp_port_slot_state_set(priv, port, state, i);
 }
 
 int otto_stp_port_state_get(struct otto_dsa_priv *priv, int port)
 {
-	u32 msti = 0;
 	int state;
 
 	if (port >= priv->r->cpu_port)
 		return -EINVAL;
 
 	mutex_lock(&priv->reg_mutex);
-	state = priv->r->stp_get(priv, msti, port);
+	state = otto_stp_get(priv, 0, port);
 	mutex_unlock(&priv->reg_mutex);
 
 	return state;
@@ -448,7 +430,7 @@ static void otto_stp_lag_member_mst_sync(struct otto_dsa_priv *priv, int port)
 {
 	unsigned int i;
 
-	for (i = 1; i < priv->r->n_mst; i++) {
+	for (i = 1; i < priv->stp->n_mst; i++) {
 		if (!priv->msts[i - 1].msti)
 			continue;
 
@@ -467,7 +449,7 @@ void otto_stp_port_state_set(struct dsa_switch *ds, int port, u8 state)
 	/* for unbridged ports, also force the same state to the MSTIs */
 	if (!dp->bridge)
 		otto_stp_port_non_cist_states_set(priv, port, state);
-	else if (priv->r->lag_tx_uses_member_mask && (priv->lagmembers & BIT_ULL(port)))
+	else if (priv->lag->tx_uses_member_mask && (priv->lagmembers & BIT_ULL(port)))
 		otto_stp_lag_member_mst_sync(priv, port);
 
 	mutex_unlock(&priv->reg_mutex);

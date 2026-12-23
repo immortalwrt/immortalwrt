@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <linux/bitops.h>
+#include <linux/build_bug.h>
 #include <linux/cleanup.h>
 #include <linux/debugfs.h>
 #include <linux/etherdevice.h>
@@ -40,13 +41,26 @@ struct otto_l2_hold {
 	bool seen;	/* Found in the current VLAN upper scan */
 };
 
+/* An address of standalone ports that has no L2 entry. They share VID 0, so an
+ * entry for one of them serves all.
+ */
+struct otto_fdb_missing {
+	struct hlist_node node;
+	u64 mac;
+	u64 ports;
+};
+
 /* Holds a route keeps for good, as one with a stale prefix row does, end here */
 static void otto_fdb_holds_free(void *data)
 {
 	struct otto_dsa_priv *priv = data;
+	struct otto_fdb_missing *m;
 	struct otto_l2_hold *h;
+	struct hlist_node *tmp;
 	unsigned long idx;
 
+	hlist_for_each_entry_safe(m, tmp, &priv->host_uc_missing, node)
+		kfree(m);
 	xa_for_each(&priv->l2_holds, idx, h)
 		kfree(h);
 	xa_destroy(&priv->l2_holds);
@@ -249,7 +263,7 @@ static bool otto_fdb_port_alone(struct otto_dsa_priv *priv, int port)
 int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh, int port)
 {
 	struct otto_l2_entry e = {};
-	u64 seed = priv->r->l2_hash_seed(nh->mac, nh->rvid);
+	u64 seed = priv->l2->hash_seed(nh->mac, nh->rvid);
 	struct otto_l2_hold *h;
 	bool alone;
 	int idx;
@@ -344,30 +358,33 @@ int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
 	return 0;
 }
 
-/* Whether the row of @nh still holds the entry it took, as a next hop */
-static bool otto_fdb_nexthop_entry(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
-				   struct otto_l2_entry *e)
-{
-	return otto_fdb_nexthop_hold(priv, nh) &&
-	       otto_l2_holds(priv, nh->l2_id, nh->l2_seed, e) && e->next_hop;
-}
-
-bool otto_fdb_nexthop_present(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
-{
-	struct otto_l2_entry e = {};
-
-	guard(mutex)(&priv->reg_mutex);
-
-	return otto_fdb_nexthop_entry(priv, nh, &e);
-}
-
+/* Whether the row of @nh still holds the entry it took, as a next hop on the
+ * same port
+ */
 bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
 {
 	struct otto_l2_entry e = {};
 
 	guard(mutex)(&priv->reg_mutex);
 
-	return otto_fdb_nexthop_entry(priv, nh, &e) && e.port == nh->port;
+	return otto_fdb_nexthop_hold(priv, nh) &&
+	       otto_l2_holds(priv, nh->l2_id, nh->l2_seed, &e) &&
+	       e.next_hop && e.port == nh->port;
+}
+
+/* Whether the switch has learnt the gateway @nh names in its VID, in an entry a
+ * next hop can name, so that a route waiting for it can take it now
+ */
+bool otto_fdb_nexthop_learnt(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
+{
+	struct otto_l2_entry e = {};
+	int idx;
+
+	guard(mutex)(&priv->reg_mutex);
+
+	idx = otto_l2_find(priv, priv->l2->hash_seed(nh->mac, nh->rvid), &e);
+
+	return idx >= 0 && otto_l2_nexthop_reaches(priv, idx);
 }
 
 void otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
@@ -402,37 +419,152 @@ void otto_fdb_port_nexthops_unpin(struct otto_dsa_priv *priv, int port)
 	}
 }
 
+/* Does another database still need a host entry that @db gives up? Standalone
+ * ports share VID 0. All databases share the entries of any other VID, and
+ * dsa_fdb_present_in_other_db() compares only databases of one type.
+ */
+static bool otto_fdb_host_still_held(struct dsa_switch *ds, int port,
+				     const unsigned char *addr, u16 vid,
+				     struct dsa_db db)
+{
+	struct dsa_db other = {};
+
+	if (!dsa_is_cpu_port(ds, port) || (!vid && db.type != DSA_DB_PORT))
+		return false;
+
+	if (dsa_fdb_present_in_other_db(ds, port, addr, vid, db))
+		return true;
+
+	if (!vid)
+		return false;
+
+	/* A database that equals none: bridge numbers start at 1, dp is set */
+	other.type = db.type == DSA_DB_PORT ? DSA_DB_BRIDGE : DSA_DB_PORT;
+
+	return dsa_fdb_present_in_other_db(ds, port, addr, vid, other);
+}
+
+/* An address of a standalone port, which DSA enters without a VID */
+static bool otto_fdb_is_standalone_host(struct otto_dsa_priv *priv, int port, u16 vid,
+					const struct dsa_db *db)
+{
+	return port == priv->r->cpu_port && !vid && db->type == DSA_DB_PORT;
+}
+
+/* A port traps its lookup misses while any address of it has no entry */
+static void otto_fdb_missing_sync(struct otto_dsa_priv *priv)
+{
+	struct otto_fdb_missing *m;
+	u64 changed, ports = 0;
+
+	lockdep_assert_held(&priv->reg_mutex);
+
+	hlist_for_each_entry(m, &priv->host_uc_missing, node)
+		ports |= m->ports;
+
+	scoped_guard(spinlock_bh, &priv->uc_lm_lock) {
+		changed = priv->host_uc_missing_ports ^ ports;
+		priv->host_uc_missing_ports = ports;
+	}
+
+	for (; changed; changed &= changed - 1)
+		otto_l2_port_sync_uc_lm(priv, __ffs64(changed));
+}
+
+static struct otto_fdb_missing *otto_fdb_missing_find(struct otto_dsa_priv *priv, u64 mac)
+{
+	struct otto_fdb_missing *m;
+
+	lockdep_assert_held(&priv->reg_mutex);
+
+	hlist_for_each_entry(m, &priv->host_uc_missing, node) {
+		if (m->mac == mac)
+			return m;
+	}
+
+	return NULL;
+}
+
+static int otto_fdb_missing_add(struct otto_dsa_priv *priv, u64 mac, int port)
+{
+	struct otto_fdb_missing *m = otto_fdb_missing_find(priv, mac);
+
+	if (!m) {
+		m = kzalloc(sizeof(*m), GFP_KERNEL);
+		if (!m)
+			return -ENOMEM;
+		m->mac = mac;
+		hlist_add_head(&m->node, &priv->host_uc_missing);
+	}
+
+	m->ports |= BIT_ULL(port);
+	otto_fdb_missing_sync(priv);
+
+	return 0;
+}
+
+/* @ports need no entry for @mac any more, or have got one */
+static void otto_fdb_missing_del(struct otto_dsa_priv *priv, u64 mac, u64 ports)
+{
+	struct otto_fdb_missing *m = otto_fdb_missing_find(priv, mac);
+
+	if (!m)
+		return;
+
+	m->ports &= ~ports;
+	if (!m->ports) {
+		hlist_del(&m->node);
+		kfree(m);
+	}
+	otto_fdb_missing_sync(priv);
+}
+
+/* DSA does not bring up a port whose own address has no entry, and gives up on
+ * any other. A standalone port gets along without one while it traps what the
+ * switch does not know.
+ */
+static int otto_fdb_add_failed(struct otto_dsa_priv *priv, int port, const unsigned char *addr,
+			       u16 vid, const struct dsa_db *db, int err)
+{
+	if (!otto_fdb_is_standalone_host(priv, port, vid, db))
+		return err;
+
+	dev_warn_ratelimited(priv->dev, "port %d: no L2 entry for %pM: %d\n",
+			     db->dp->index, addr, err);
+
+	return otto_fdb_missing_add(priv, ether_addr_to_u64(addr), db->dp->index);
+}
+
 int otto_fdb_port_add(struct dsa_switch *ds, int port,
 		      const unsigned char *addr, u16 vid,
 		      const struct dsa_db db)
 {
+	u64 seed, mac = ether_addr_to_u64(addr);
 	struct otto_dsa_priv *priv = ds->priv;
-	u64 mac = ether_addr_to_u64(addr);
 	struct otto_l2_hold *h;
-	struct otto_l2_entry e;
-	int idx;
-	u64 seed = priv->r->l2_hash_seed(mac, vid);
-	int lag_group = otto_lag_find_group_from_port(priv, port);
-
-	if (lag_group >= 0 && priv->r->prepare_lag_fdb) {
-		priv->r->prepare_lag_fdb(&e, lag_group);
-	} else {
-		if (priv->lag_non_primary & BIT_ULL(port)) {
-			pr_debug("%s: %d is lag slave but prepare_lag_fdb is not supported. ignore\n",
-				 __func__, port);
-			return 0;
-		}
-	}
+	struct otto_l2_entry e = {};
+	int idx, lag_group;
+	bool use_trunk;
+	u16 hw_vid;
 
 	guard(mutex)(&priv->reg_mutex);
 
+	lag_group = otto_lag_find_group_from_port(priv, port);
+	use_trunk = lag_group >= 0 && priv->lag->prepare_fdb;
+	if (!use_trunk && (priv->lag_non_primary & BIT_ULL(port))) {
+		pr_debug("%s: ignoring non-primary LAG port %d\n", __func__, port);
+		return 0;
+	}
+
+	hw_vid = otto_vlan_db_vid(priv, &db, vid);
+	seed = priv->l2->hash_seed(mac, hw_vid);
 	idx = otto_l2_find_slot(priv, seed, &e);
 	if (idx < 0)
-		return idx;
+		return otto_fdb_add_failed(priv, port, addr, vid, &db, idx);
 
 	h = otto_fdb_hold_claim(priv, idx, seed);
 	if (IS_ERR(h))
-		return PTR_ERR(h);
+		return otto_fdb_add_failed(priv, port, addr, vid, &db, PTR_ERR(h));
 	h->fdb = true;
 
 	/* Routes forwarding through this entry to another port would follow it
@@ -443,8 +575,14 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 	    e.port != port && otto_fdb_is_user_port(priv, e.port))
 		otto_l3_port_changed(priv, e.port);
 
-	otto_fdb_uc_entry_setup(&e, port, vid, mac);
+	otto_fdb_uc_entry_setup(&e, port, hw_vid, mac);
+	if (use_trunk)
+		priv->lag->prepare_fdb(&e, lag_group);
+
 	otto_l2_write(priv, idx, &e);
+
+	if (otto_fdb_is_standalone_host(priv, port, vid, &db))
+		otto_fdb_missing_del(priv, mac, U64_MAX);
 
 	return 0;
 }
@@ -464,6 +602,8 @@ static void otto_fdb_static_put(struct otto_dsa_priv *priv, struct otto_l2_hold 
 		 * that the switch learns the address again where it shows up.
 		 */
 		if (h->routes && e.next_hop) {
+			e.is_trunk = false;
+			e.stack_dev = 0;
 			e.port = priv->r->port_ignore;
 			e.age = 0;
 			e.is_static = false;
@@ -481,15 +621,21 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 		      const unsigned char *addr, u16 vid,
 		      const struct dsa_db db)
 {
+	u64 seed, mac = ether_addr_to_u64(addr);
 	struct otto_dsa_priv *priv = ds->priv;
-	u64 mac = ether_addr_to_u64(addr);
 	struct otto_l2_hold *h;
-	u64 seed = priv->r->l2_hash_seed(mac, vid);
 
 	pr_debug("In %s, mac %llx, vid: %d\n", __func__, mac, vid);
 
 	guard(mutex)(&priv->reg_mutex);
 
+	if (otto_fdb_is_standalone_host(priv, port, vid, &db))
+		otto_fdb_missing_del(priv, mac, BIT_ULL(db.dp->index));
+
+	if (otto_fdb_host_still_held(ds, port, addr, vid, db))
+		return 0;
+
+	seed = priv->l2->hash_seed(mac, otto_vlan_db_vid(priv, &db, vid));
 	h = otto_fdb_hold_lookup(priv, seed);
 	if (!h)
 		return 0;
@@ -527,7 +673,7 @@ static int otto_fdb_vlan_mac_keep(struct otto_dsa_priv *priv,
 				  const struct net_device *br, const u8 *addr, u16 vid)
 {
 	u64 mac = ether_addr_to_u64(addr);
-	u64 seed = priv->r->l2_hash_seed(mac, vid);
+	u64 seed = priv->l2->hash_seed(mac, vid);
 	struct otto_l2_hold *h = otto_fdb_hold_lookup(priv, seed);
 	struct otto_vlan_info info;
 	struct otto_l2_entry e;
@@ -536,7 +682,7 @@ static int otto_fdb_vlan_mac_keep(struct otto_dsa_priv *priv,
 	if (h && h->seen)
 		return 0;
 
-	priv->r->vlan_tables_read(vid, &info);
+	priv->vlan->tables_read(vid, &info);
 	if (otto_vlan_has_other_bridge(priv->ds, info.member_ports, br)) {
 		dev_dbg_ratelimited(priv->dev, "%s: skip VLAN %u MAC %pM due to bridge overlap\n",
 				    br->name, vid, addr);
@@ -728,7 +874,8 @@ int otto_fdb_port_dump(struct dsa_switch *ds, int port,
 			continue;
 
 		if (e.port == port || e.port == priv->r->port_ignore)
-			cb(e.mac, e.rvid, e.is_static, data);
+			cb(e.mac, e.rvid < OTTO_VLAN_RSV_START ? e.rvid : 0,
+			   e.is_static, data);
 	}
 
 	return 0;
@@ -750,47 +897,66 @@ static const u8 ipv6_all_hosts_mcast_addr_mask[ETH_ALEN] = {
 	0xff, 0xff, 0xff, 0xff, 0xff, 0xff
 };
 
+/* All allocatable port masks must fit in the per-group state. */
+static_assert(MC_PMASK_GROUPS <= MAX_MC_GROUPS);
+
+static bool otto_fdb_mdb_entry_valid(const struct otto_l2_entry *e)
+{
+	return e->type == L2_MULTICAST &&
+	       e->mc_portmask_index < MC_PMASK_GROUPS;
+}
+
 static int otto_fdb_mc_group_alloc(struct otto_dsa_priv *priv, int port)
 {
-	/* Reserve the two highest indices for ALL_PORTS / FRONT_PORTS floods. */
-	int mc_group = find_first_zero_bit(priv->mc_group_bm,
-					   MC_PMASK_FRONT_PORTS_IDX);
+	int mc_group = find_first_zero_bit(priv->mc_group_bm, MC_PMASK_GROUPS);
 	u64 portmask;
 
-	if (mc_group >= MC_PMASK_FRONT_PORTS_IDX)
+	if (mc_group >= MC_PMASK_GROUPS)
 		return -1;
 
 	set_bit(mc_group, priv->mc_group_bm);
 	portmask = BIT_ULL(port);
-	priv->r->l2_write_mcast_pmask(mc_group, portmask);
+	priv->l2->write_mcast_pmask(mc_group, portmask);
 
 	return mc_group;
 }
 
-static u64 otto_fdb_mc_group_add_port(struct otto_dsa_priv *priv, int mc_group, int port)
+static int otto_fdb_mc_group_add_port(struct otto_dsa_priv *priv, int mc_group, int port)
 {
-	u64 portmask = priv->r->l2_read_mcast_pmask(mc_group);
+	u64 portmask;
+	int ret;
 
 	pr_debug("%s: %d\n", __func__, port);
+
+	ret = priv->l2->read_mcast_pmask(mc_group, &portmask);
+	if (ret)
+		return ret;
 
 	portmask |= BIT_ULL(port);
-	priv->r->l2_write_mcast_pmask(mc_group, portmask);
+	priv->l2->write_mcast_pmask(mc_group, portmask);
 
-	return portmask;
+	return 0;
 }
 
-static u64 otto_fdb_mc_group_del_port(struct otto_dsa_priv *priv, int mc_group, int port)
+static int otto_fdb_mc_group_del_port(struct otto_dsa_priv *priv, int mc_group, int port,
+				      bool *empty)
 {
-	u64 portmask = priv->r->l2_read_mcast_pmask(mc_group);
+	u64 portmask;
+	int ret;
 
 	pr_debug("%s: %d\n", __func__, port);
 
+	ret = priv->l2->read_mcast_pmask(mc_group, &portmask);
+	if (ret)
+		return ret;
+
 	portmask &= ~BIT_ULL(port);
-	priv->r->l2_write_mcast_pmask(mc_group, portmask);
-	if (!portmask)
+	priv->l2->write_mcast_pmask(mc_group, portmask);
+	*empty = !portmask;
+	if (*empty)
 		clear_bit(mc_group, priv->mc_group_bm);
 
-	return portmask;
+	return 0;
 }
 
 static void otto_fdb_mc_entry_setup(struct otto_l2_entry *e, int vid, u64 mac, int mc_group)
@@ -799,6 +965,7 @@ static void otto_fdb_mc_entry_setup(struct otto_l2_entry *e, int vid, u64 mac, i
 
 	e->type = L2_MULTICAST;
 	e->valid = true;
+	e->is_local_forward = true;
 
 	e->mc_portmask_index = mc_group;
 
@@ -831,8 +998,8 @@ static bool otto_fdb_mac_is_unsnoop(const unsigned char *addr)
  * the entry: a member that leaves the LAG (and the bridge) must not take the
  * group of the remaining members with it. Caller must hold priv->reg_mutex.
  */
-static u64 otto_fdb_mc_group_del_lag_port(struct otto_dsa_priv *priv,
-					  int mc_group, int port)
+static int otto_fdb_mc_group_del_lag_port(struct otto_dsa_priv *priv,
+					  int mc_group, int port, bool *empty)
 {
 	int g;
 
@@ -843,8 +1010,10 @@ static u64 otto_fdb_mc_group_del_lag_port(struct otto_dsa_priv *priv,
 			continue;
 
 		priv->mc_lag_del[mc_group] |= BIT_ULL(port);
-		if ((priv->mc_lag_del[mc_group] & members) != members)
-			return priv->r->l2_read_mcast_pmask(mc_group);
+		if ((priv->mc_lag_del[mc_group] & members) != members) {
+			*empty = false;
+			return 0;
+		}
 
 		/* Only this LAG's bits: another LAG may share the group */
 		priv->mc_lag_del[mc_group] &= ~members;
@@ -852,22 +1021,23 @@ static u64 otto_fdb_mc_group_del_lag_port(struct otto_dsa_priv *priv,
 		break;
 	}
 
-	return otto_fdb_mc_group_del_port(priv, mc_group, port);
+	return otto_fdb_mc_group_del_port(priv, mc_group, port, empty);
 }
 
 int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 			  const struct switchdev_obj_port_mdb *mdb,
 			  const struct dsa_db db)
 {
+	u64 seed, mac = ether_addr_to_u64(mdb->addr);
 	struct otto_dsa_priv *priv = ds->priv;
-	u64 mac = ether_addr_to_u64(mdb->addr);
 	struct otto_l2_entry e;
-	int idx;
-	int vid = mdb->vid;
-	u64 seed = priv->r->l2_hash_seed(mac, vid);
-	int mc_group;
+	int idx, vid, mc_group;
 
-	pr_debug("In %s port %d, mac %llx, vid: %d\n", __func__, port, mac, vid);
+	pr_debug("In %s port %d, mac %llx, vid: %d\n", __func__, port, mac, mdb->vid);
+
+	/* The groups of a standalone port are flooded to the CPU anyway */
+	if (db.type == DSA_DB_PORT)
+		return 0;
 
 	if (priv->lag_non_primary & BIT_ULL(port)) {
 		pr_debug("%s: %d is lag slave. ignore\n", __func__, port);
@@ -883,13 +1053,17 @@ int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 
 	guard(mutex)(&priv->reg_mutex);
 
+	vid = otto_vlan_db_vid(priv, &db, mdb->vid);
+	seed = priv->l2->hash_seed(mac, vid);
 	idx = otto_l2_find_slot(priv, seed, &e);
 	if (idx < 0)
 		return idx;
 
 	if (e.valid) {
-		otto_fdb_mc_group_add_port(priv, e.mc_portmask_index, port);
-		return 0;
+		if (!otto_fdb_mdb_entry_valid(&e))
+			return -EIO;
+
+		return otto_fdb_mc_group_add_port(priv, e.mc_portmask_index, port);
 	}
 
 	mc_group = otto_fdb_mc_group_alloc(priv, port);
@@ -906,15 +1080,16 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 			  const struct switchdev_obj_port_mdb *mdb,
 			  const struct dsa_db db)
 {
+	u64 seed, mac = ether_addr_to_u64(mdb->addr);
 	struct otto_dsa_priv *priv = ds->priv;
-	u64 mac = ether_addr_to_u64(mdb->addr);
 	struct otto_l2_entry e;
-	int idx;
-	int vid = mdb->vid;
-	u64 seed = priv->r->l2_hash_seed(mac, vid);
-	u64 portmask;
+	int idx, vid, ret;
+	bool empty;
 
-	pr_debug("In %s, port %d, mac %llx, vid: %d\n", __func__, port, mac, vid);
+	pr_debug("In %s, port %d, mac %llx, vid: %d\n", __func__, port, mac, mdb->vid);
+
+	if (db.type == DSA_DB_PORT)
+		return 0;
 
 	if (otto_fdb_mac_is_unsnoop(mdb->addr)) {
 		dev_dbg(priv->dev,
@@ -923,14 +1098,25 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 		return 0;
 	}
 
+	if (mdb->vid && dsa_is_cpu_port(ds, port) &&
+	    dsa_mdb_present_in_other_db(ds, port, mdb, db))
+		return 0;
+
 	guard(mutex)(&priv->reg_mutex);
 
+	vid = otto_vlan_db_vid(priv, &db, mdb->vid);
+	seed = priv->l2->hash_seed(mac, vid);
 	idx = otto_l2_find(priv, seed, &e);
 	if (idx < 0)
 		return 0; /* TODO: Re-enable with a newer kernel: return idx; */
 
-	portmask = otto_fdb_mc_group_del_lag_port(priv, e.mc_portmask_index, port);
-	if (!portmask) {
+	if (!otto_fdb_mdb_entry_valid(&e))
+		return -EIO;
+
+	ret = otto_fdb_mc_group_del_lag_port(priv, e.mc_portmask_index, port, &empty);
+	if (ret)
+		return ret;
+	if (empty) {
 		e.valid = false;
 		otto_l2_write(priv, idx, &e);
 	}
@@ -990,8 +1176,11 @@ static void otto_fdb_dump_entry(struct seq_file *m, struct otto_dsa_priv *priv,
 				   e->mc_gip, e->mc_sip, e->vid, e->rvid);
 		}
 
-		portmask = priv->r->l2_read_mcast_pmask(e->mc_portmask_index);
 		seq_printf(m, "  index %u ports", e->mc_portmask_index);
+		if (priv->l2->read_mcast_pmask(e->mc_portmask_index, &portmask)) {
+			seq_puts(m, " unreadable");
+			portmask = 0;
+		}
 		for (int i = 0; i < 64; i++) {
 			if (portmask & BIT_ULL(i))
 				seq_printf(m, " %d", i);
