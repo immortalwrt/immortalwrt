@@ -578,6 +578,8 @@
 			#clock-cells = <1>;
 			#reset-cells = <1>;
 			#phy-cells = <1>;
+
+			airoha,chip-scu = <&chip_scu>;
 		};
 
 		rng@1faa1000 {
@@ -679,7 +681,7 @@
 		};
 
 		i2c0: i2c0@1fbf8000 {
-			compatible = "mediatek,mt7621-i2c";
+			compatible = "airoha,an7581-i2c";
 			reg = <0x0 0x1fbf8000 0x0 0x100>;
 
 			clocks = <&i2cclock>;
@@ -693,7 +695,7 @@
 		};
 
 		i2c1: i2c1@1fbf8100 {
-			compatible = "mediatek,mt7621-i2c";
+			compatible = "airoha,an7581-i2c";
 			reg = <0x0 0x1fbf8100 0x0 0x100>;
 
 			clocks = <&i2cclock>;
