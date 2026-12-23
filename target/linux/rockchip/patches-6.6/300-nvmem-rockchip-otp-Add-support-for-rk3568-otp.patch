@@ -13,7 +13,7 @@ Change-Id: Ia74d77b68a6303223eaccdc08e882851a917f50f
 
 --- a/drivers/nvmem/rockchip-otp.c
 +++ b/drivers/nvmem/rockchip-otp.c
-@@ -27,6 +27,7 @@
+@@ -28,6 +28,7 @@
  #define OTPC_USER_CTRL			0x0100
  #define OTPC_USER_ADDR			0x0104
  #define OTPC_USER_ENABLE		0x0108
@@ -21,7 +21,7 @@ Change-Id: Ia74d77b68a6303223eaccdc08e882851a917f50f
  #define OTPC_USER_Q			0x0124
  #define OTPC_INT_STATUS			0x0304
  #define OTPC_SBPI_CMD0_OFFSET		0x1000
-@@ -53,6 +54,7 @@
+@@ -54,6 +55,7 @@
  #define SBPI_ENABLE_MASK		GENMASK(16, 16)
  
  #define OTPC_TIMEOUT			10000
@@ -29,7 +29,7 @@ Change-Id: Ia74d77b68a6303223eaccdc08e882851a917f50f
  
  /* RK3588 Register */
  #define RK3588_OTPC_AUTO_CTRL		0x04
-@@ -184,6 +186,73 @@ read_end:
+@@ -187,6 +189,73 @@ read_end:
  	return ret;
  }
  
@@ -103,7 +103,7 @@ Change-Id: Ia74d77b68a6303223eaccdc08e882851a917f50f
  static int rk3588_otp_read(void *context, unsigned int offset,
  			   void *val, size_t bytes)
  {
-@@ -282,6 +351,17 @@ static const struct rockchip_data rk3576
+@@ -290,6 +359,17 @@ static const struct rockchip_data rk3576
  	.reg_read = rk3588_otp_read,
  };
  
@@ -121,7 +121,7 @@ Change-Id: Ia74d77b68a6303223eaccdc08e882851a917f50f
  static const char * const rk3588_otp_clocks[] = {
  	"otp", "apb_pclk", "phy", "arb",
  };
-@@ -308,6 +388,10 @@ static const struct of_device_id rockchi
+@@ -316,6 +396,10 @@ static const struct of_device_id rockchi
  		.data = &rk3576_data,
  	},
  	{

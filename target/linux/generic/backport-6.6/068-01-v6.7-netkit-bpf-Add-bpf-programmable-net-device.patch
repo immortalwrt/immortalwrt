@@ -78,7 +78,7 @@ Signed-off-by: Martin KaFai Lau <martin.lau@kernel.org>
 
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
-@@ -3804,6 +3804,15 @@ L:	bpf@vger.kernel.org
+@@ -3805,6 +3805,15 @@ L:	bpf@vger.kernel.org
  S:	Odd Fixes
  K:	(?:\b|_)bpf(?:\b|_)
  
@@ -1139,7 +1139,7 @@ Signed-off-by: Martin KaFai Lau <martin.lau@kernel.org>
  		};
  	} link_create;
  
-@@ -6590,6 +6600,10 @@ struct bpf_link_info {
+@@ -6591,6 +6601,10 @@ struct bpf_link_info {
  			__u32 ifindex;
  			__u32 attach_type;
  		} tcx;
@@ -1196,7 +1196,7 @@ Signed-off-by: Martin KaFai Lau <martin.lau@kernel.org>
  #include <net/tcx.h>
  
  #define IS_FD_ARRAY(map) ((map)->map_type == BPF_MAP_TYPE_PERF_EVENT_ARRAY || \
-@@ -3845,6 +3846,8 @@ attach_type_to_prog_type(enum bpf_attach
+@@ -3970,6 +3971,8 @@ attach_type_to_prog_type(enum bpf_attach
  		return BPF_PROG_TYPE_LSM;
  	case BPF_TCX_INGRESS:
  	case BPF_TCX_EGRESS:
@@ -1205,7 +1205,7 @@ Signed-off-by: Martin KaFai Lau <martin.lau@kernel.org>
  		return BPF_PROG_TYPE_SCHED_CLS;
  	default:
  		return BPF_PROG_TYPE_UNSPEC;
-@@ -3901,7 +3904,9 @@ static int bpf_prog_attach_check_attach_
+@@ -4026,7 +4029,9 @@ static int bpf_prog_attach_check_attach_
  		return 0;
  	case BPF_PROG_TYPE_SCHED_CLS:
  		if (attach_type != BPF_TCX_INGRESS &&
@@ -1216,7 +1216,7 @@ Signed-off-by: Martin KaFai Lau <martin.lau@kernel.org>
  			return -EINVAL;
  		return 0;
  	default:
-@@ -3985,7 +3990,11 @@ static int bpf_prog_attach(const union b
+@@ -4110,7 +4115,11 @@ static int bpf_prog_attach(const union b
  			ret = cgroup_bpf_prog_attach(attr, ptype, prog);
  		break;
  	case BPF_PROG_TYPE_SCHED_CLS:
@@ -1229,7 +1229,7 @@ Signed-off-by: Martin KaFai Lau <martin.lau@kernel.org>
  		break;
  	default:
  		ret = -EINVAL;
-@@ -4046,7 +4055,11 @@ static int bpf_prog_detach(const union b
+@@ -4173,7 +4182,11 @@ static int bpf_prog_detach(const union b
  		ret = cgroup_bpf_prog_detach(attr, ptype);
  		break;
  	case BPF_PROG_TYPE_SCHED_CLS:
@@ -1242,7 +1242,7 @@ Signed-off-by: Martin KaFai Lau <martin.lau@kernel.org>
  		break;
  	default:
  		ret = -EINVAL;
-@@ -4108,6 +4121,9 @@ static int bpf_prog_query(const union bp
+@@ -4235,6 +4248,9 @@ static int bpf_prog_query(const union bp
  	case BPF_TCX_INGRESS:
  	case BPF_TCX_EGRESS:
  		return tcx_prog_query(attr, uattr);
@@ -1252,7 +1252,7 @@ Signed-off-by: Martin KaFai Lau <martin.lau@kernel.org>
  	default:
  		return -EINVAL;
  	}
-@@ -5095,7 +5111,11 @@ static int link_create(union bpf_attr *a
+@@ -5224,7 +5240,11 @@ static int link_create(union bpf_attr *a
  		ret = bpf_xdp_link_attach(attr, prog);
  		break;
  	case BPF_PROG_TYPE_SCHED_CLS:
@@ -1298,7 +1298,7 @@ Signed-off-by: Martin KaFai Lau <martin.lau@kernel.org>
  		};
  	} link_create;
  
-@@ -6593,6 +6603,10 @@ struct bpf_link_info {
+@@ -6594,6 +6604,10 @@ struct bpf_link_info {
  			__u32 ifindex;
  			__u32 attach_type;
  		} tcx;

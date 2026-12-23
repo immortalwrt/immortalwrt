@@ -1,7 +1,7 @@
---- a/arch/arm64/boot/dts/rockchip/rk3566.dtsi
-+++ b/arch/arm64/boot/dts/rockchip/rk3566.dtsi
-@@ -6,6 +6,13 @@
- 	compatible = "rockchip,rk3566";
+--- a/arch/arm64/boot/dts/rockchip/rk3566-base.dtsi
++++ b/arch/arm64/boot/dts/rockchip/rk3566-base.dtsi
+@@ -10,6 +10,13 @@
+ 	simple-audio-card,name = "RK3566 HDMI";
  };
  
 +&cpu0_opp_table {

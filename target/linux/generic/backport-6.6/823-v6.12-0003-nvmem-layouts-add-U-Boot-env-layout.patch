@@ -41,7 +41,7 @@ Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
 
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
-@@ -22001,6 +22001,7 @@ U-BOOT ENVIRONMENT VARIABLES
+@@ -21995,6 +21995,7 @@ U-BOOT ENVIRONMENT VARIABLES
  M:	Rafał Miłecki <rafal@milecki.pl>
  S:	Maintained
  F:	Documentation/devicetree/bindings/nvmem/u-boot,env.yaml
