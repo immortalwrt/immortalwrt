@@ -284,41 +284,8 @@
 	switch@1d {
 		compatible = "realtek,rtl8372n";
 		reg = <29>;
-		reset-gpios = <&pio 57 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&pio 57 GPIO_ACTIVE_LOW>;
 		dsa,member = <1 0>;
-
-		extra-init =
-			/* LED_RLDP_CTRL_3~8_P2_LED3_0_RLDP */
-			<0x65FC 0xffffffff 0x33333000>, // RTL8373_LED_RLDP_CTRL_2_ADDR
-			<0x6600 0xf        0x3       >, // RTL8373_LED_RLDP_CTRL_3_ADDR
-			/* 10m/100m/500m/1g/2p5g/link/act */
-			<0x6548 0xffff     0x17D     >, // RTL8373_LED1_0_SET0_CTRL0_ADDR
-			/* LED_GLB_MUX_1_CFG_PAD_LED3_MUX */
-			<0x65E0 0xfc0000   0x10      >, // RTL8373_LED_GLB_MUX_1_ADDR
-			/* LED_GLB_MUX_2_CFG_PAD_LED6_MUX */
-			<0x65E4 0xfc0      0x14      >, // RTL8373_LED_GLB_MUX_2_ADDR
-			/* LED_GLB_MUX_3_CFG_PAD_LED10_MUX */
-			<0x65E8 0x3f       0x18      >, // RTL8373_LED_GLB_MUX_3_ADDR
-			/* LED_GLB_MUX_4_CFG_PAD_LED18_MUX */
-			<0x65EC 0xfc0000   0x1C      >, // RTL8373_LED_GLB_MUX_4_ADDR
-			/* LED_GLB_ACTIVE_CFG_PAD_LED3_ACTIVE_LOW */
-			<0x65D8 0x8        0         >, // RTL8373_LED_GLB_ACTIVE_ADDR
-			/* LED_GLB_ACTIVE_CFG_PAD_LED6_ACTIVE_LOW */
-			<0x65D8 0x6        0         >, // RTL8373_LED_GLB_ACTIVE_ADDR
-			/* LED_GLB_ACTIVE_CFG_PAD_LED10_ACTIVE_LOW */
-			<0x65D8 0xA        0         >, // RTL8373_LED_GLB_ACTIVE_ADDR
-			/* LED_GLB_ACTIVE_CFG_PAD_LED18_ACTIVE_LOW */
-			<0x65D8 0x12       0         >, // RTL8373_LED_GLB_ACTIVE_ADDR
-			/* LED_GLB_IO_EN_CFG_PARA_LED3/6/10/18/28/29_IO_EN */
-			<0x65DC 0x3fffffff 0x30040448>, // RTL8373_LED_GLB_IO_EN_ADDR
-			/* IO_MUX_SEL_0_GPIO_LED3/6/10/18 */
-			<0x7F8C 0x3fffffff 0x3FFBFBB7>, // RTL8373_IO_MUX_SEL_0_ADDR
-			/* LED_GLB_CTRL_STP1_PWR_ON_LED */
-			<0x6520 0x1E0      1         >, // RTL8373_LED_GLB_CTRL_ADDR
-			/* LED_GLB_CTRL_STP2_PWR_ON_LED */
-			<0x6520 0x1E00     0         >, // RTL8373_LED_GLB_CTRL_ADDR
-			/* LED_GLB_CTRL_PWR_ON_BLINK_SEL */
-			<0x6520 0x18       1         >; // RTL8373_LED_GLB_CTRL_ADDR
 
 		ports {
 			#address-cells = <1>;
@@ -343,6 +310,19 @@
 				label = "lan3";
 				phy-mode = "internal";
 				phy-handle = <&internal_phy4>;
+
+				leds {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					led@0 {
+						reg = <0>;
+						led-pin = <3>;
+						color = <LED_COLOR_ID_GREEN>;
+						function = LED_FUNCTION_LAN;
+						default-state = "off";
+					};
+				};
 			};
 
 			port@5 {
@@ -350,6 +330,19 @@
 				label = "lan4";
 				phy-mode = "internal";
 				phy-handle = <&internal_phy5>;
+
+				leds {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					led@0 {
+						reg = <0>;
+						led-pin = <6>;
+						color = <LED_COLOR_ID_GREEN>;
+						function = LED_FUNCTION_LAN;
+						default-state = "off";
+					};
+				};
 			};
 
 			port@6 {
@@ -357,6 +350,19 @@
 				label = "lan5";
 				phy-mode = "internal";
 				phy-handle = <&internal_phy6>;
+
+				leds {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					led@0 {
+						reg = <0>;
+						led-pin = <10>;
+						color = <LED_COLOR_ID_GREEN>;
+						function = LED_FUNCTION_LAN;
+						default-state = "off";
+					};
+				};
 			};
 
 			port@7 {
@@ -364,6 +370,19 @@
 				label = "lan6";
 				phy-mode = "internal";
 				phy-handle = <&internal_phy7>;
+
+				leds {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					led@0 {
+						reg = <0>;
+						led-pin = <18>;
+						color = <LED_COLOR_ID_GREEN>;
+						function = LED_FUNCTION_LAN;
+						default-state = "off";
+					};
+				};
 			};
 
 			port@8 {
