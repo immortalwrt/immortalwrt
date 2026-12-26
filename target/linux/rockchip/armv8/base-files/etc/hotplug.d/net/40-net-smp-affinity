@@ -106,8 +106,4 @@ lyt,t68m)
 	set_interface_core 4 "lan3"
 	set_interface_core 8 "lan4"
 	;;
-radxa,e52c)
-	set_interface_core 10 "lan"
-	set_interface_core 20 "wan"
-	;;
 esac
