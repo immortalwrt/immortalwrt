@@ -1,0 +1,31 @@
+#!/bin/sh
+
+[ "$ACTION" = ifup ] || exit 0
+
+set_interface_core() {
+	local core_mask="$1"
+	local device="$2"
+	local vector affinity current
+
+	for vector in "/sys/class/net/$device/device/msi_irqs/"*; do
+		[ -e "$vector" ] || continue
+
+		affinity="/proc/irq/${vector##*/}/smp_affinity"
+		[ -e "$affinity" ] || continue
+		read -r current < "$affinity" || continue
+
+		# Unrelated ifup events must not overwrite custom IRQ masks.
+		[ "$current" = "$default_affinity" ] || continue
+		[ "$current" != "$core_mask" ] || continue
+
+		echo "$core_mask" > "$affinity"
+	done
+}
+
+case "$(board_name)" in
+radxa,e52c)
+	read -r default_affinity < /proc/irq/default_smp_affinity || exit 1
+	set_interface_core 30 "lan"
+	set_interface_core 30 "wan"
+	;;
+esac
