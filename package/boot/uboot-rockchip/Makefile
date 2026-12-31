@@ -588,6 +588,7 @@ UBOOT_TARGETS := \
   radxa-zero-3-rk3566 \
   rock-3c-rk3566 \
   9tripod-x3568-v4-rk3568 \
+  nsy-g68-plus-rk3568 \
   bpi-r2-pro-rk3568 \
   easepi-r1-rk3568 \
   fastrhino-r66s-rk3568 \
@@ -654,6 +655,13 @@ endif
 endef
 
 define Package/u-boot/install/default
+endef
+
+define U-Boot/nsy-g68-plus-rk3568
+  $(U-Boot/rk3568/Default)
+  NAME:=NSY G68 Plus
+  BUILD_DEVICES:= \
+    nsy_g68-plus
 endef
 
 $(eval $(call BuildPackage/U-Boot))
