@@ -668,3 +668,14 @@ define Device/xunlong_orangepi-r1-plus-lts
   DEVICE_PACKAGES := kmod-usb-net-rtl8152
 endef
 TARGET_DEVICES += xunlong_orangepi-r1-plus-lts
+
+define Device/nsy_g68-plus
+  $(Device/rk3568)
+  DEVICE_VENDOR := NSY
+  DEVICE_MODEL := G68 Plus
+  DEVICE_DTS := rk3568-nsy-g68-plus
+  SUPPORTED_DEVICES := nsy,g68-plus
+  DEVICE_PACKAGES := kmod-dsa-realtek kmod-dsa-rtl8365mb kmod-mt7915e kmod-mt7916-firmware wpad
+  UBOOT_DEVICE_NAME := nsy-g68-plus-rk3568
+endef
+TARGET_DEVICES += nsy_g68-plus

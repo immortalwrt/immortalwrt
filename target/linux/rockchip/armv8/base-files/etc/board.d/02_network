@@ -46,6 +46,9 @@ rockchip_setup_interfaces()
 	cyber,cyber3588-aib)
 		ucidef_set_interfaces_lan_wan 'lan1' 'wan'
 		;;
+	nsy,g68-plus)
+		ucidef_set_interfaces_lan_wan 'lan1 lan2 lan3 lan4' 'wan'
+		;;
 	friendlyarm,nanopc-t6)
 		ucidef_set_interfaces_lan_wan 'eth1' 'eth2'
 		;;
@@ -112,7 +115,8 @@ rockchip_setup_macs()
 	lunzn,fastrhino-r66s|\
 	lunzn,fastrhino-r68s|\
 	nlnet,xiguapi-v3|\
-	mmbox,anas3035)
+	mmbox,anas3035|\
+	nsy,g68-plus)
 		wan_mac=$(macaddr_generate_from_mmc_cid mmcblk0)
 		lan_mac=$(macaddr_add "$wan_mac" 1)
 		;;
