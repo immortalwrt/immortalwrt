@@ -1,0 +1,38 @@
+Subject: [PATCH] wifi: mt76: mt7996: preserve WED TX interrupts for MT7992
+
+The initial WED mask includes TX completion on bands 0 and 1, but
+starting RRO writes a new mask based on the cached IRQ state. Retain
+the two bits in that state for MT7992 in WED RRO 3.0 mode, including
+when DMA resumes without restarting WED. Keep the MCU-only reset mask.
+
+Adapted from the IRQ change in Rex Lu's MT7987 patch.
+
+Link: https://github.com/voz188/openwrt_mt7988d_wed/blob/ef7b7579eed77fb7097b52d3eebe68c51d661a1b/package/kernel/mt76/patches/0049-mtk-mt76-mt7990-add-mt7987-wed-hw-path-support.patch
+---
+--- a/mt7996/dma.c
++++ b/mt7996/dma.c
+@@ -352,12 +352,19 @@ void mt7996_dma_start(struct mt7996_dev *dev, bool res
+ 	if (mt7996_band_valid(dev, MT_BAND2))
+ 		irq_mask |= MT_INT_BAND2_RX_DONE | MT_INT_TX_RX_DONE_EXT;
+ 
+-	if (mtk_wed_device_active(wed) && wed_reset) {
+-		u32 wed_irq_mask = irq_mask;
++	if (mtk_wed_device_active(wed)) {
++		u32 wed_irq_mask = irq_mask | MT_INT_TX_DONE_BAND0 |
++				   MT_INT_TX_DONE_BAND1;
+ 
+-		wed_irq_mask |= MT_INT_TX_DONE_BAND0 | MT_INT_TX_DONE_BAND1;
+-		mt76_wr(dev, MT_INT_MASK_CSR, wed_irq_mask);
+-		mtk_wed_device_start(wed, wed_irq_mask);
++		if (wed_reset) {
++			mt76_wr(dev, MT_INT_MASK_CSR, wed_irq_mask);
++			mtk_wed_device_start(wed, wed_irq_mask);
++		}
++
++		/* RRO start and recovery restore the cached interrupt mask. */
++		if (is_mt7992(&dev->mt76) &&
++		    dev->mt76.hwrro_mode == MT76_HWRRO_V3)
++			irq_mask = wed_irq_mask;
+ 	}
+ 
+ 	if (!mt7996_has_wa(dev) || mt76_npu_device_active(&dev->mt76))

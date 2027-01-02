@@ -1,0 +1,21 @@
+From: Rex Lu <rex.lu@mediatek.com>
+Date: Tue, 29 Apr 2025 15:04:58 +0800
+Subject: [PATCH] net: ethernet: mtk_wed: avoid clearing RRO RX on page start
+
+The page and RX driver clear bits share the same bit number in
+different registers. Setting the page clear bit in RX_D_CFG(2)
+also clears the running RX driver. Only clear the page driver here.
+
+Link: https://github.com/voz188/openwrt_mt7988d_wed/blob/ef7b7579eed77fb7097b52d3eebe68c51d661a1b/target/linux/mediatek/patches-6.18/999-9919-net-ethernet-mtk_wed-refactor-RRO_RX_D_DRV-init-flow.patch
+Signed-off-by: Rex Lu <rex.lu@mediatek.com>
+---
+--- a/drivers/net/ethernet/mediatek/mtk_wed.c
++++ b/drivers/net/ethernet/mediatek/mtk_wed.c
+@@ -2287,7 +2287,6 @@ mtk_wed_start_hw_rro(struct mtk_wed_device *dev, u32 i
+ 		return;
+ 	}
+ 
+-	wed_set(dev, MTK_WED_RRO_RX_D_CFG(2), MTK_WED_RRO_MSDU_PG_DRV_CLR);
+ 	wed_w32(dev, MTK_WED_RRO_MSDU_PG_RING2_CFG,
+ 		MTK_WED_RRO_MSDU_PG_DRV_CLR);
+ 

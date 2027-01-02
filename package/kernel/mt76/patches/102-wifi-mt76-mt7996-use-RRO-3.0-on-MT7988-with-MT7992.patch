@@ -1,0 +1,42 @@
+Subject: [PATCH] wifi: mt76: mt7996: use RRO 3.0 on MT7988 with MT7992
+
+Selecting the native MT7992 RRO 3.1 path on MT7988 sends RXDMAD_C
+to mt76_wed_dma_setup(), which returns -EINVAL. Request one page
+ring before attach, then use the attached WED's RRO capability to
+select the existing IND and MSDU page path on the primary interface.
+
+Adapted from Rex Lu's MT7987 and MSDU page ring patches. Keep the
+existing TX token split and software and NPU paths.
+
+Link: https://github.com/openwrt/mt76/issues/1189
+Link: https://github.com/voz188/openwrt_mt7988d_wed/blob/ef7b7579eed77fb7097b52d3eebe68c51d661a1b/package/kernel/mt76/patches/0049-mtk-mt76-mt7990-add-mt7987-wed-hw-path-support.patch
+Link: https://github.com/voz188/openwrt_mt7988d_wed/blob/ef7b7579eed77fb7097b52d3eebe68c51d661a1b/package/kernel/mt76/patches/0090-wifi-mt76-mt7996-wed-Refactor-wed-init-for-build-pas.patch
+---
+--- a/mt7996/mmio.c
++++ b/mt7996/mmio.c
+@@ -551,6 +551,9 @@ int mt7996_mmio_wed_init(struct mt7996_dev *dev, void
+ 		wed->wlan.tx_tbit[0] = ffs(MT_INT_TX_DONE_BAND2) - 1;
+ 	} else {
+ 		wed->wlan.hw_rro = true;
++		if (is_mt7992(&dev->mt76))
++			wed->wlan.rx_pg_count = 1;
++
+ 		wed->wlan.wpdma_int = wed->wlan.phy_base + MT_INT_SOURCE_CSR;
+ 		wed->wlan.wpdma_mask = wed->wlan.phy_base + MT_INT_MASK_CSR;
+ 		wed->wlan.wpdma_tx = wed->wlan.phy_base + MT_TXQ_RING_BASE(0) +
+@@ -639,8 +642,13 @@ int mt7996_mmio_wed_init(struct mt7996_dev *dev, void
+ 		return 0;
+ 
+ 	if (!hif2) {
+-		dev->mt76.hwrro_mode = is_mt7996(&dev->mt76) ? MT76_HWRRO_V3
+-							     : MT76_HWRRO_V3_1;
++		/* MT7992 emulates RRO 3.0 when paired with MT7988 WED. */
++		if (is_mt7996(&dev->mt76) ||
++		    (is_mt7992(&dev->mt76) && wed->rro_v3_only))
++			dev->mt76.hwrro_mode = MT76_HWRRO_V3;
++		else
++			dev->mt76.hwrro_mode = MT76_HWRRO_V3_1;
++
+ 		dev->mt76.rx_token_size = MT7996_TOKEN_SIZE +
+ 					  wed->wlan.rx_npkt;
+ 	}

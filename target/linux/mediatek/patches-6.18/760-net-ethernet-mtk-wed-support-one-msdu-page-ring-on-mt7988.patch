@@ -1,0 +1,121 @@
+From: Rex Lu <rex.lu@mediatek.com>
+Subject: [PATCH] net: ethernet: mtk_wed: support one MSDU page ring on MT7988
+
+MT7992 uses both RRO RX rings but a single MSDU page ring in RRO 3.0
+mode. Let the WLAN driver request that layout before WPDMA is set up.
+Program only the active page addresses and interrupt triggers. Leave
+the dummy descriptor counts for unused rings in mtk_wed_start() intact.
+
+Signed-off-by: Rex Lu <rex.lu@mediatek.com>
+[Port of MediaTek's MSDU page ring change. Use a per-device RRO
+constraint from the assigned Ethernet SoC and keep the three-ring
+default for legacy users and other SoCs. Validate the request before
+claiming hardware. See patches 999-9920 and 999-9928 below.]
+Link: https://github.com/voz188/openwrt_mt7988d_wed/tree/ef7b7579eed77fb7097b52d3eebe68c51d661a1b/target/linux/mediatek/patches-6.18
+---
+--- a/include/linux/soc/mediatek/mtk_wed.h
++++ b/include/linux/soc/mediatek/mtk_wed.h
+@@ -92,6 +92,7 @@ struct mtk_wed_device {
+ 	int wdma_idx;
+ 	int irq;
+ 	u8 version;
++	bool rro_v3_only;
+ 
+ 	/* used by wlan driver */
+ 	u32 rev_id;
+@@ -170,6 +171,7 @@ struct mtk_wed_device {
+ 		u8 rx_pg_tbit[MTK_WED_RX_PAGE_QUEUES];
+ 		u8 txfree_tbit;
+ 		u8 amsdu_max_subframes;
++		u8 rx_pg_count; /* 0 for legacy callers, 1 or 3 otherwise */
+ 
+ 		struct {
+ 			u8 se_group_nums;
+--- a/drivers/net/ethernet/mediatek/mtk_wed.c
++++ b/drivers/net/ethernet/mediatek/mtk_wed.c
+@@ -1314,7 +1314,7 @@ mtk_wed_set_wpdma(struct mtk_wed_device *dev)
+ 
+ 	wed_w32(dev, MTK_WED_RRO_RX_D_CFG(0), dev->wlan.wpdma_rx_rro[0]);
+ 	wed_w32(dev, MTK_WED_RRO_RX_D_CFG(1), dev->wlan.wpdma_rx_rro[1]);
+-	for (i = 0; i < MTK_WED_RX_PAGE_QUEUES; i++)
++	for (i = 0; i < dev->wlan.rx_pg_count; i++)
+ 		wed_w32(dev, MTK_WED_RRO_MSDU_PG_RING_CFG(i),
+ 			dev->wlan.wpdma_rx_pg + i * 0x10);
+ }
+@@ -2272,6 +2272,7 @@ mtk_wed_start_hw_rro(struct mtk_wed_device *dev, u32 i
+ static void
+ mtk_wed_start_hw_rro(struct mtk_wed_device *dev, u32 irq_mask, bool reset)
+ {
++	u32 pg_mask;
+ 	int i;
+ 
+ 	wed_w32(dev, MTK_WED_WPDMA_INT_MASK, irq_mask);
+@@ -2300,19 +2301,20 @@ mtk_wed_start_hw_rro(struct mtk_wed_device *dev, u32 i
+ 		FIELD_PREP(MTK_WED_WPDMA_INT_CTRL_RRO_RX1_DONE_TRIG,
+ 			   dev->wlan.rro_rx_tbit[1]));
+ 
+-	wed_w32(dev, MTK_WED_WPDMA_INT_CTRL_RRO_MSDU_PG,
+-		MTK_WED_WPDMA_INT_CTRL_RRO_PG0_EN |
+-		MTK_WED_WPDMA_INT_CTRL_RRO_PG0_CLR |
+-		MTK_WED_WPDMA_INT_CTRL_RRO_PG1_EN |
+-		MTK_WED_WPDMA_INT_CTRL_RRO_PG1_CLR |
+-		MTK_WED_WPDMA_INT_CTRL_RRO_PG2_EN |
+-		MTK_WED_WPDMA_INT_CTRL_RRO_PG2_CLR |
+-		FIELD_PREP(MTK_WED_WPDMA_INT_CTRL_RRO_PG0_DONE_TRIG,
+-			   dev->wlan.rx_pg_tbit[0]) |
+-		FIELD_PREP(MTK_WED_WPDMA_INT_CTRL_RRO_PG1_DONE_TRIG,
+-			   dev->wlan.rx_pg_tbit[1]) |
+-		FIELD_PREP(MTK_WED_WPDMA_INT_CTRL_RRO_PG2_DONE_TRIG,
+-			   dev->wlan.rx_pg_tbit[2]));
++	pg_mask = MTK_WED_WPDMA_INT_CTRL_RRO_PG0_EN |
++		  MTK_WED_WPDMA_INT_CTRL_RRO_PG0_CLR |
++		  FIELD_PREP(MTK_WED_WPDMA_INT_CTRL_RRO_PG0_DONE_TRIG,
++			     dev->wlan.rx_pg_tbit[0]);
++	if (dev->wlan.rx_pg_count == MTK_WED_RX_PAGE_QUEUES)
++		pg_mask |= MTK_WED_WPDMA_INT_CTRL_RRO_PG1_EN |
++			   MTK_WED_WPDMA_INT_CTRL_RRO_PG1_CLR |
++			   MTK_WED_WPDMA_INT_CTRL_RRO_PG2_EN |
++			   MTK_WED_WPDMA_INT_CTRL_RRO_PG2_CLR |
++			   FIELD_PREP(MTK_WED_WPDMA_INT_CTRL_RRO_PG1_DONE_TRIG,
++				      dev->wlan.rx_pg_tbit[1]) |
++			   FIELD_PREP(MTK_WED_WPDMA_INT_CTRL_RRO_PG2_DONE_TRIG,
++				      dev->wlan.rx_pg_tbit[2]);
++	wed_w32(dev, MTK_WED_WPDMA_INT_CTRL_RRO_MSDU_PG, pg_mask);
+ 
+ 	/* RRO_MSDU_PG_RING2_CFG1_FLD_DRV_EN should be enabled after
+ 	 * WM FWDL completed, otherwise RRO_MSDU_PG ring may broken
+@@ -2331,7 +2333,7 @@ mtk_wed_start_hw_rro(struct mtk_wed_device *dev, u32 i
+ 				"rx_rro_ring(%d) initialization failed\n", i);
+ 	}
+ 
+-	for (i = 0; i < MTK_WED_RX_PAGE_QUEUES; i++) {
++	for (i = 0; i < dev->wlan.rx_pg_count; i++) {
+ 		struct mtk_wed_ring *ring = &dev->rx_page_ring[i];
+ 
+ 		if (!(ring->flags & MTK_WED_RING_CONFIGURED))
+@@ -2519,6 +2521,12 @@ mtk_wed_attach(struct mtk_wed_device *dev)
+ 	RCU_LOCKDEP_WARN(!rcu_read_lock_held(),
+ 			 "mtk_wed_attach without holding the RCU read lock");
+ 
++	if (dev->wlan.rx_pg_count && dev->wlan.rx_pg_count != 1 &&
++	    dev->wlan.rx_pg_count != MTK_WED_RX_PAGE_QUEUES) {
++		rcu_read_unlock();
++		return -EINVAL;
++	}
++
+ 	if ((dev->wlan.bus_type == MTK_WED_BUS_PCIE &&
+ 	     pci_domain_nr(dev->wlan.pci_dev->bus) >= ARRAY_SIZE(hw_list)) ||
+ 	    !try_module_get(THIS_MODULE))
+@@ -2549,6 +2557,12 @@ mtk_wed_attach(struct mtk_wed_device *dev)
+ 	dev->irq = hw->irq;
+ 	dev->wdma_idx = hw->index;
+ 	dev->version = hw->version;
++
++	/* MT7987 also reports NETSYS v3, but uses a different RRO interface. */
++	dev->rro_v3_only = hw->eth->soc->caps == MT7988_CAPS;
++	if (!dev->rro_v3_only || !dev->wlan.rx_pg_count)
++		dev->wlan.rx_pg_count = MTK_WED_RX_PAGE_QUEUES;
++
+ 	dev->hw->pcie_base = mtk_wed_get_pcie_base(dev);
+ 
+ 	ret = dma_set_mask_and_coherent(hw->dev, DMA_BIT_MASK(32));
